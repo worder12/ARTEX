@@ -11,14 +11,16 @@
 // To translate the UI into another language, add locales/<code>.json and list it in LOCALES.
 
 import tr from "./locales/tr.json";
+import zh from "./locales/zh.json";
 
-export type Locale = "tr" | "en";
+export type Locale = "tr" | "en" | "zh";
 
 // Used when nothing is saved and the browser language is not one of LOCALES,
 // and for the static prerender, which has no browser.
 export const DEFAULT_LOCALE: Locale = "en";
 
 export const LOCALES: { code: Locale; label: string }[] = [
+  { code: "zh", label: "简体中文" },
   { code: "tr", label: "Türkçe" },
   { code: "en", label: "English" },
 ];
@@ -27,6 +29,7 @@ const STORAGE_KEY = "artex.locale";
 
 const DICTIONARIES: Record<Locale, Record<string, string>> = {
   tr: tr as Record<string, string>,
+  zh: zh as Record<string, string>,
   en: {},
 };
 
@@ -35,7 +38,7 @@ function detectLocale(): Locale {
   if (typeof window === "undefined") return DEFAULT_LOCALE;
   try {
     const saved = window.localStorage.getItem(STORAGE_KEY);
-    if (saved === "tr" || saved === "en") return saved;
+    if (saved === "tr" || saved === "en" || saved === "zh") return saved;
   } catch {
     /* storage blocked: fall through to the browser language */
   }
@@ -52,7 +55,7 @@ export const locale: Locale = detectLocale();
 if (typeof document !== "undefined") document.documentElement.lang = locale;
 
 /** BCP 47 tag for Intl / toLocaleString calls, e.g. date.toLocaleString(intlLocale). */
-export const intlLocale = locale === "tr" ? "tr-TR" : "en-US";
+export const intlLocale = locale === "tr" ? "tr-TR" : locale === "zh" ? "zh-CN" : "en-US";
 
 const dict = DICTIONARIES[locale];
 
