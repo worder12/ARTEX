@@ -20,16 +20,19 @@ import (
 	"time"
 )
 
-// ListenerType matches c2_listeners.type. Phase 1: tcp_reverse only.
+// ListenerType matches c2_listeners.type. tcp_reverse = classic shell;
+// http_beacon/https_beacon = polling channel (firewall/CDN friendly).
 type ListenerType string
 
 const (
-	ListenerTypeTCPReverse ListenerType = "tcp_reverse"
+	ListenerTypeTCPReverse  ListenerType = "tcp_reverse"
+	ListenerTypeHTTPBeacon  ListenerType = "http_beacon"
+	ListenerTypeHTTPSBeacon ListenerType = "https_beacon"
 )
 
 // AllListenerTypes lists the listener types this build can start.
 func AllListenerTypes() []ListenerType {
-	return []ListenerType{ListenerTypeTCPReverse}
+	return []ListenerType{ListenerTypeTCPReverse, ListenerTypeHTTPBeacon, ListenerTypeHTTPSBeacon}
 }
 
 // IsValidListenerType reports whether t names a supported listener type.
@@ -110,6 +113,14 @@ func IsDangerousTaskType(t TaskType) bool {
 
 // ListenerConfig is the decoded c2_listeners.config_json.
 type ListenerConfig struct {
+	// HTTP beacon endpoint paths (http_beacon/https_beacon only).
+	BeaconCheckInPath string `json:"beacon_check_in_path,omitempty"` // default "/check_in"
+	BeaconTasksPath   string `json:"beacon_tasks_path,omitempty"`    // default "/tasks"
+	BeaconResultPath  string `json:"beacon_result_path,omitempty"`   // default "/result"
+	BeaconUploadPath  string `json:"beacon_upload_path,omitempty"`   // default "/upload"
+	// HTTPS-only: operator cert paths; empty → ephemeral self-signed.
+	TLSCertPath string `json:"tls_cert_path,omitempty"`
+	TLSKeyPath  string `json:"tls_key_path,omitempty"`
 	// Operator-set default sleep/jitter for beacon sessions (0 = interactive).
 	DefaultSleep  int `json:"default_sleep,omitempty"`
 	DefaultJitter int `json:"default_jitter,omitempty"`
@@ -121,13 +132,25 @@ type ListenerConfig struct {
 	// where bind_host is not the address the target sees).
 	CallbackHost string `json:"callback_host,omitempty"`
 	// AllowLegacyShell admits unencrypted classic reverse shells (bash -i >&
-	// /dev/tcp, nc, ...). Phase 1 has no CSB1 beacon server yet, so ARTEX
-	// defaults this ON — the listener would otherwise accept nothing.
+	// /dev/tcp, nc, ...). Meaningful for tcp_reverse only; ARTEX has no CSB1
+	// beacon server yet, so tcp listeners always accept classic shells.
 	AllowLegacyShell bool `json:"allow_legacy_shell,omitempty"`
 }
 
 // ApplyDefaults fills unset fields with the documented defaults.
 func (c *ListenerConfig) ApplyDefaults() {
+	if strings.TrimSpace(c.BeaconCheckInPath) == "" {
+		c.BeaconCheckInPath = "/check_in"
+	}
+	if strings.TrimSpace(c.BeaconTasksPath) == "" {
+		c.BeaconTasksPath = "/tasks"
+	}
+	if strings.TrimSpace(c.BeaconResultPath) == "" {
+		c.BeaconResultPath = "/result"
+	}
+	if strings.TrimSpace(c.BeaconUploadPath) == "" {
+		c.BeaconUploadPath = "/upload"
+	}
 	if c.DefaultSleep < 0 {
 		c.DefaultSleep = 0
 	}
@@ -154,6 +177,15 @@ type ImplantCheckInRequest struct {
 	SleepSeconds  int                    `json:"sleep_seconds"`
 	JitterPercent int                    `json:"jitter_percent"`
 	Metadata      map[string]interface{} `json:"metadata,omitempty"`
+}
+
+// ImplantCheckInResponse is the server's check-in receipt.
+type ImplantCheckInResponse struct {
+	SessionID  string `json:"session_id"`
+	NextSleep  int    `json:"next_sleep"`
+	NextJitter int    `json:"next_jitter"`
+	HasTasks   bool   `json:"has_tasks"`
+	ServerTime int64  `json:"server_time"`
 }
 
 // TaskEnvelope is the server→implant task dispatch body.

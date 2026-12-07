@@ -834,6 +834,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/c2/tasks", s.c2ListTasks)
 	mux.HandleFunc("POST /api/c2/tasks", s.c2CreateTask)
 	mux.HandleFunc("GET /api/c2/tasks/{id}", s.c2GetTask)
+	mux.HandleFunc("GET /api/c2/tasks/{id}/download", s.c2DownloadTask)
 	mux.HandleFunc("POST /api/c2/tasks/{id}/cancel", s.c2CancelTask)
 	mux.HandleFunc("POST /api/c2/oneliner", s.c2Oneliner)
 	mux.HandleFunc("GET /api/c2/events", s.c2ListEvents)

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -261,7 +262,9 @@ func (s *Server) c2Oneliner(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// With a listener_id the host/port default from the listener (callback_host
-	// first, bind_host as fallback); explicit fields win.
+	// first, bind_host as fallback); explicit fields win. curl_http also picks
+	// up the listener's implant token and URL scheme.
+	in := c2.OnelinerInput{Kind: c2.OnelinerKind(req.Kind), Host: req.Host, Port: req.Port}
 	if id := strings.TrimSpace(req.ListenerID); id != "" {
 		l, err := m.DB().GetC2Listener(id)
 		if err != nil {
@@ -278,12 +281,17 @@ func (s *Server) c2Oneliner(w http.ResponseWriter, r *http.Request) {
 		if req.Port == 0 {
 			req.Port = l.BindPort
 		}
+		in.Host, in.Port = req.Host, req.Port
+		if c2.OnelinerKind(req.Kind) == c2.OnelinerCurl {
+			scheme := "http"
+			if l.Type == string(c2.ListenerTypeHTTPSBeacon) {
+				scheme = "https"
+			}
+			in.HTTPBaseURL = fmt.Sprintf("%s://%s:%d", scheme, req.Host, req.Port)
+			in.ImplantToken = l.ImplantToken
+		}
 	}
-	cmd, err := c2.GenerateOneliner(c2.OnelinerInput{
-		Kind: c2.OnelinerKind(req.Kind),
-		Host: req.Host,
-		Port: req.Port,
-	})
+	cmd, err := c2.GenerateOneliner(in)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -294,6 +302,37 @@ func (s *Server) c2Oneliner(w http.ResponseWriter, r *http.Request) {
 		"host":     req.Host,
 		"port":     req.Port,
 	})
+}
+
+// c2DownloadTask decodes a download/exec task's base64 result_text into a
+// binary attachment (download tasks carry the file as base64 text).
+func (s *Server) c2DownloadTask(w http.ResponseWriter, r *http.Request) {
+	m := s.c2mgr(w)
+	if m == nil {
+		return
+	}
+	t, err := m.DB().GetC2Task(r.PathValue("id"))
+	if err != nil {
+		c2Error(w, err)
+		return
+	}
+	if t == nil {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	if t.Status != string(c2.TaskSuccess) {
+		writeErr(w, 409, "task not successful")
+		return
+	}
+	data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(t.ResultText))
+	if err != nil {
+		writeErr(w, 422, "result is not base64 (not a download task)")
+		return
+	}
+	name := strings.TrimPrefix(t.ID, "t_") + ".bin"
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
+	w.Header().Set("Content-Type", "application/octet-stream")
+	_, _ = w.Write(data)
 }
 
 // --- events ---

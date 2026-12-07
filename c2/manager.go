@@ -53,10 +53,14 @@ type DBC2 interface {
 
 	AppendC2Event(e *db.C2Event) error
 	ListC2Events(limit int) ([]*db.C2Event, error)
+
+	BindC2HTTPIdentity(listenerID, implantUUID, sessionToken string) (bool, error)
+	VerifyC2HTTPIdentity(listenerID, implantUUID, sessionToken string) (bool, error)
 }
 
 var (
 	resultBlobSuffixPattern = regexp.MustCompile(`^\.[A-Za-z0-9][A-Za-z0-9_-]{0,31}$`)
+	uploadTaskIDPattern     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 )
 
 // NewManager creates the Manager. It starts nothing; call RestoreRunningListeners.
@@ -145,9 +149,11 @@ func (m *Manager) CreateListener(in CreateListenerInput) (*db.C2Listener, error)
 		cfg.CallbackHost = ch
 	}
 	cfg.ApplyDefaults()
-	// Phase 1 has no CSB1 beacon server: a TCP listener that rejects classic
-	// shells would accept nothing at all. Forced on until phase 2 lands.
-	cfg.AllowLegacyShell = true
+	// tcp_reverse has no CSB1 beacon server yet: rejecting classic shells
+	// would leave the listener accepting nothing. Forced on for tcp only.
+	if strings.ToLower(strings.TrimSpace(in.Type)) == string(ListenerTypeTCPReverse) {
+		cfg.AllowLegacyShell = true
+	}
 	cfgJSON, err := json.Marshal(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("marshal listener config: %w", err)
@@ -409,6 +415,13 @@ func (m *Manager) EnqueueTask(in EnqueueTaskInput) (*db.C2Task, error) {
 	if IsDangerousTaskType(in.TaskType) {
 		return nil, &CommonError{Code: "dangerous_task", Message: "task type requires interactive approval (phase 2); refused", HTTP: 403}
 	}
+	// Upload payloads ride the task row + a synthesized shell command: cap the
+	// base64 content so one task stays within sane row/write sizes (~512 KiB binary).
+	if in.TaskType == TaskTypeUpload {
+		if c, _ := in.Payload["content_b64"].(string); len(c) > 700000 {
+			return nil, &CommonError{Code: "payload_too_large", Message: "upload content exceeds 512 KiB; use the HTTP upload endpoint for larger files", HTTP: 413}
+		}
+	}
 	session, err := m.dbb.GetC2Session(in.SessionID)
 	if err != nil {
 		return nil, err
@@ -546,6 +559,30 @@ func (m *Manager) PopTasksForBeacon(sessionID string, limit int) ([]TaskEnvelope
 	return out, nil
 }
 
+// IngestTaskResultFromListener verifies transport-established ownership
+// before accepting a result: the task's session must belong to this listener,
+// and (when given) to the session the transport authenticated.
+func (m *Manager) IngestTaskResultFromListener(listenerID string, report TaskResultReport) error {
+	if listenerID == "" {
+		return ErrAuthFailed
+	}
+	task, err := m.dbb.GetC2Task(report.TaskID)
+	if err != nil {
+		return err
+	}
+	if task == nil {
+		return ErrTaskNotFound
+	}
+	session, err := m.dbb.GetC2Session(task.SessionID)
+	if err != nil {
+		return err
+	}
+	if session == nil || session.ListenerID != listenerID {
+		return ErrAuthFailed
+	}
+	return m.IngestTaskResult(report)
+}
+
 // IngestTaskResult accepts an implant's result report (transport-agnostic).
 func (m *Manager) IngestTaskResult(report TaskResultReport) error {
 	if strings.TrimSpace(report.TaskID) == "" {
@@ -660,6 +697,21 @@ func normalizeResultBlobSuffix(suffix string) (string, error) {
 		return "", fmt.Errorf("invalid blob suffix")
 	}
 	return suffix, nil
+}
+
+// uploadPathForTask resolves the implant-upload destination for a task id
+// (storage/uploads/<task>.bin), refusing ids that could escape the directory.
+func uploadPathForTask(storageDir, taskID string) (dir, path string, err error) {
+	taskID = strings.TrimSpace(taskID)
+	if !uploadTaskIDPattern.MatchString(taskID) {
+		return "", "", fmt.Errorf("invalid task_id")
+	}
+	dir = filepath.Join(storageDir, "uploads")
+	path = filepath.Join(dir, taskID+".bin")
+	if err := ensurePathInDir(dir, path); err != nil {
+		return "", "", err
+	}
+	return dir, path, nil
 }
 
 func ensurePathInDir(dir, path string) error {

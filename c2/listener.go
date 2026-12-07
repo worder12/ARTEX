@@ -32,6 +32,10 @@ func factoryFor(typeName string) ListenerFactory {
 	switch typeName {
 	case string(ListenerTypeTCPReverse):
 		return NewTCPReverseListener
+	case string(ListenerTypeHTTPBeacon):
+		return NewHTTPBeaconListener
+	case string(ListenerTypeHTTPSBeacon):
+		return NewHTTPSBeaconListener
 	}
 	return nil
 }

@@ -633,3 +633,46 @@ FROM c2_events ORDER BY created_at DESC LIMIT $1`, limit)
 
 // ph renders a $n placeholder index.
 func ph(n int) string { return strconv.Itoa(n) }
+
+// ---------------------------------------------------------------------------
+// HTTP beacon identity binding
+// ---------------------------------------------------------------------------
+
+// BindC2HTTPIdentity records (or refreshes) the session token an implant
+// presented at check_in. First bind wins per (listener, implant); a different
+// token for a known identity is rejected (returned false) — that is either a
+// second copy of the implant or someone replaying a stolen uuid.
+func (d *DB) BindC2HTTPIdentity(listenerID, implantUUID, sessionToken string) (bool, error) {
+	if strings.TrimSpace(implantUUID) == "" || strings.TrimSpace(sessionToken) == "" {
+		return false, nil
+	}
+	var ok bool
+	err := d.QueryRow(`
+INSERT INTO c2_http_identities (listener_id, implant_uuid, session_token, updated_at)
+VALUES ($1, $2, $3, now())
+ON CONFLICT (listener_id, implant_uuid) DO UPDATE
+     SET session_token = CASE WHEN c2_http_identities.session_token = $3 THEN $3 ELSE c2_http_identities.session_token END,
+         updated_at    = CASE WHEN c2_http_identities.session_token = $3 THEN now() ELSE c2_http_identities.updated_at END
+RETURNING (session_token = $3)`, listenerID, implantUUID, sessionToken).Scan(&ok)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return ok, err
+}
+
+// VerifyC2HTTPIdentity checks an implant's session token against its bound value.
+func (d *DB) VerifyC2HTTPIdentity(listenerID, implantUUID, sessionToken string) (bool, error) {
+	if strings.TrimSpace(implantUUID) == "" || strings.TrimSpace(sessionToken) == "" {
+		return false, nil
+	}
+	var ok bool
+	err := d.QueryRow(`
+SELECT (session_token = $3)
+  FROM c2_http_identities
+ WHERE listener_id = $1 AND implant_uuid = $2`,
+		listenerID, implantUUID, sessionToken).Scan(&ok)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return ok, err
+}
