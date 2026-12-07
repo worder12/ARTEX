@@ -1,6 +1,8 @@
 "use client";
 
+import * as React from "react";
 import { Settings } from "lucide-react";
+import { api } from "@/lib/api";
 
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -24,6 +26,20 @@ import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
 import { type Locale, LOCALES, locale, setLocale, t } from "@/i18n";
 
 export function LayoutControls() {
+  // Agent output language (global backend setting): "default" (English) or "zh" (Simplified Chinese).
+  // Loaded once, saved through /api/settings; applies to the next agent run.
+  const [outLang, setOutLang] = React.useState("default");
+  React.useEffect(() => {
+    api
+      .settings()
+      .then((s) => setOutLang(s.output_language || "default"))
+      .catch(() => undefined);
+  }, []);
+  const onOutLangChange = (v: string) => {
+    setOutLang(v); // optimistic
+    api.setSettings({ output_language: v === "default" ? "" : v }).catch(() => setOutLang(outLang));
+  };
+
   const themeMode = usePreferencesStore((s) => s.themeMode);
   const resolvedThemeMode = usePreferencesStore((s) => s.resolvedThemeMode);
   const setThemeMode = usePreferencesStore((s) => s.setThemeMode);
@@ -127,6 +143,28 @@ export function LayoutControls() {
                   </ToggleGroupItem>
                 ))}
               </ToggleGroup>
+            </div>
+
+            <div className="space-y-1">
+              <Label className="font-medium text-xs">{t("Agent output language")}</Label>
+              <Select value={outLang} onValueChange={onOutLangChange}>
+                <SelectTrigger size="sm" className="w-full text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="default" className="text-xs">
+                    {t("Default (English)")}
+                  </SelectItem>
+                  <SelectItem value="zh" className="text-xs">
+                    {t("Simplified Chinese")}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-muted-foreground text-[11px] leading-snug">
+                {t(
+                  "Reports, reasoning and conclusions use this language. Tool output, code, commands and paths are never translated.",
+                )}
+              </p>
             </div>
 
             <div className="space-y-1">

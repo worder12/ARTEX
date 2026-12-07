@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"sync"
+	"sync/atomic"
 	"text/template"
 	"time"
 )
@@ -56,6 +57,14 @@ func nowStr() string { return time.Now().Format("2006-01-02 15:04:05 MST") }
 // intermediate artifact output rules) AFTER this, so those can't be edited away via
 // the DB body.
 func renderSystem(agentKey, def string, vars any) string {
+	out := renderSystemBody(agentKey, def, vars)
+	if d := outputLanguageDirective(OutputLanguage()); d != "" {
+		return out + d
+	}
+	return out
+}
+
+func renderSystemBody(agentKey, def string, vars any) string {
 	tmpl := def
 	if override := PromptOverride(); override != nil {
 		if t, ok := override(agentKey); ok && t != "" {
@@ -70,6 +79,36 @@ func renderSystem(agentKey, def string, vars any) string {
 		return out
 	}
 	return def
+}
+
+// OutputLanguage is the global "content language" switch backed by the UI setting.
+// When non-empty, every rendered system prompt gets a language directive appended,
+// so reports, reasoning and conclusions come out in that language. Read at render
+// time — a settings change applies to the next run, no agent rebuild needed.
+var outputLangVal atomic.Pointer[string]
+
+// SetOutputLanguage installs the active language code ("" = off/English).
+func SetOutputLanguage(lang string) { outputLangVal.Store(&lang) }
+
+// OutputLanguage returns the active language code ("" when unset).
+func OutputLanguage() string {
+	if p := outputLangVal.Load(); p != nil {
+		return *p
+	}
+	return ""
+}
+
+// outputLanguageDirective returns the instruction block appended to system
+// prompts for the given language code. It is deliberately strict about what
+// stays untranslated: tool output, code, commands, paths and raw protocol
+// traffic are evidence — translating them would corrupt reproducibility.
+func outputLanguageDirective(lang string) string {
+	switch lang {
+	case "zh":
+		return "\n\n[Output language] All narrative output — reasoning, conclusions, summaries, reports, and finding/vulnerability descriptions — MUST be written in Simplified Chinese. Keep technical terms, code, commands, file paths, and raw tool/HTTP output verbatim in their original language."
+	default:
+		return ""
+	}
 }
 
 func renderTmpl(tmpl string, vars any) (string, error) {

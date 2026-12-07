@@ -1012,6 +1012,9 @@ export interface Settings {
   // through. Acts as the MITM upstream when traffic capture is on; injected directly into the agent's bash/WebFetch when capture is off. Empty = direct.
   global_proxy?: string;
   python_interpreter?: string; // python interpreter path for custom script tools (empty = detect at runtime)
+  // Global output language for agent narrative (reports/reasoning/conclusions): "" (default, English) or "zh" (Simplified Chinese).
+  // Tool output, code, commands and paths are never translated. Applies to the next run, no agent rebuild.
+  output_language?: string;
   workers?: number; // concurrent worker agent count (default 3); applies to tasks started afterwards
   // Task concurrency cap: max simultaneously "running" tasks. Off = unlimited; on, new tasks beyond the limit queue and start automatically when a slot frees up.
   task_concurrency_enabled?: boolean; // false by default
