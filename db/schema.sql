@@ -1613,3 +1613,5 @@ CREATE INDEX IF NOT EXISTS idx_coverage_ledger_history_task ON coverage_ledger_h
 -- written with the guarded terminal status, cleared when the task moves back to a
 -- non-terminal state (revive), so an earlier run's reason never marks a later one.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS end_reason TEXT NOT NULL DEFAULT '';
+
+-- C2 module tables (see migrations/0009_c2.sql for the authoritative copy).

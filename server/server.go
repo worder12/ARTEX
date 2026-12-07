@@ -227,6 +227,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// Wire DB-stored prompt templates into the agents (new design plan §3.3 / §5a). With no
 	// override row, agents keep their built-in defaults — behavior is unchanged.
 	if m.pg != nil {
+		// Global output-language setting (系统设置): loaded once at boot; putSettings
+		// re-applies on change. renderSystem reads it at render time, so the very next
+		// agent run already speaks the new language — no rebuild, no restart.
+		if v, ok, _ := m.pg.GetSetting(settingOutputLanguage); ok {
+			agent.SetOutputLanguage(v)
+		}
 		agent.SetPromptOverride(func(key string) (string, bool) {
 			a, err := m.pg.GetAgentByKey(key)
 			if err != nil || a == nil {
@@ -817,6 +823,21 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/workspace/delete", s.wsDelete)
 	mux.HandleFunc("GET /api/workspace/download", s.wsDownload)
 	mux.HandleFunc("POST /api/workspace/upload", s.wsUpload)
+
+	// built-in C2 (listeners/sessions/tasks/events + SSE)
+	mux.HandleFunc("GET /api/c2/listeners", s.c2ListListeners)
+	mux.HandleFunc("POST /api/c2/listeners", s.c2CreateListener)
+	mux.HandleFunc("POST /api/c2/listeners/{id}/start", s.c2StartListener)
+	mux.HandleFunc("POST /api/c2/listeners/{id}/stop", s.c2StopListener)
+	mux.HandleFunc("DELETE /api/c2/listeners/{id}", s.c2DeleteListener)
+	mux.HandleFunc("GET /api/c2/sessions", s.c2ListSessions)
+	mux.HandleFunc("GET /api/c2/tasks", s.c2ListTasks)
+	mux.HandleFunc("POST /api/c2/tasks", s.c2CreateTask)
+	mux.HandleFunc("GET /api/c2/tasks/{id}", s.c2GetTask)
+	mux.HandleFunc("POST /api/c2/tasks/{id}/cancel", s.c2CancelTask)
+	mux.HandleFunc("POST /api/c2/oneliner", s.c2Oneliner)
+	mux.HandleFunc("GET /api/c2/events", s.c2ListEvents)
+	mux.HandleFunc("GET /api/c2/events/stream", s.c2StreamEvents)
 	mux.HandleFunc("GET /api/tasks/{id}/scope", s.taskScopeList)
 	mux.HandleFunc("POST /api/tasks/{id}/scope", s.taskScopeAdd)
 	mux.HandleFunc("DELETE /api/tasks/{id}/scope/{sid}", s.taskScopeDelete)
@@ -3854,6 +3875,8 @@ func (s *Server) settingsPayload() map[string]any {
 		// LLM failover pool. Default off; when on, agents on the global active profile automatically
 		// switch to the next profile when the current one is unavailable. bind_fallback only matters when the pool is on (default off).
 		"llm_pool_enabled":       s.m.LLMPoolEnabled(),
+		// Global output language for agent narrative ("" = off/English; "zh" = Simplified Chinese).
+		"output_language": agent.OutputLanguage(),
 		"llm_pool_bind_fallback": s.m.LLMPoolBindFallback(),
 		// operation-constraint injection scope (default both on): splices this task's allow/deny constraints into the matching agents' system prompts.
 		"constraints_inject_planner": s.constraintInjectPlanner(),
@@ -3908,6 +3931,11 @@ func (s *Server) pgDetectPython(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"python_interpreter": p})
 }
 
+// settingOutputLanguage is the global content-language switch ("output_language"
+// in the settings store; "" = off). Non-narrative output (tool output, code,
+// commands, paths) is never translated — the appended directive enforces that.
+const settingOutputLanguage = "output_language"
+
 // putSettings applies a settings change. Toggling traffic_capture rebuilds the
 // agents (applyLLM) so the new proxy/traffic-tools/prompt state takes hold — when
 // off, agents get no proxy config, no traffic tools, and no proxy prompt content.
@@ -3950,6 +3978,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		NotifyAssetsMaxShown  *int `json:"notify_assets_max_shown"`
 		// Target noise profile: off|quiet|balanced|aggressive; null = unchanged. Applies to the next request, no agent rebuild.
 		NoiseProfile *string `json:"noise_profile"`
+		// Global output language for agent narrative (reports/reasoning/conclusions):
+		// "" (default/English) or "zh" (Simplified Chinese). Applies to the next run, no agent rebuild.
+		OutputLanguage *string `json:"output_language"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -3968,6 +3999,20 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		egress.SetProfile(noise)
+	}
+	// Output language: "" (off/English) or "zh". Validated then persisted+applied;
+	// renderSystem picks it up on the next prompt render, so no agent rebuild.
+	if req.OutputLanguage != nil {
+		v := strings.TrimSpace(*req.OutputLanguage)
+		if v != "" && v != "zh" {
+			writeErr(w, 400, "output_language must be empty or zh")
+			return
+		}
+		if err := s.m.pg.SetSetting(settingOutputLanguage, v); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		agent.SetOutputLanguage(v)
 	}
 	// A masked placeholder echoed back keeps the stored secret, like null.
 	req.BraveKey, req.TavilyKey, req.KeenableKey = keepIfMasked(req.BraveKey), keepIfMasked(req.TavilyKey), keepIfMasked(req.KeenableKey)

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/c2"
 	"github.com/Autumn-27/artex/config"
 	pgdb "github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
@@ -260,6 +261,8 @@ type Manager struct {
 	traffic     *traffic.Traffic       // process-wide recording proxy (may be nil)
 	enrich      *enrich.Engine         // engine-side asset auto-completion (DNS/HTTP)
 	interceptor *intercept.Interceptor // user-configured tool-call interception rules
+	c2mgr       *c2.Manager            // built-in C2 framework (phase-1 tcp_reverse)
+	c2watchdog  *c2.SessionWatchdog    // reaps stale C2 sessions; stopped in Close
 
 	// Capture-proxy rewrite rules: rewriteMu serializes reloads, rewriteSet is
 	// the snapshot last compiled, rewriteErrors outlives the reloads.
@@ -430,6 +433,12 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		log.Printf("[llmusage] create table: %v", err)
 	}
 	m := &Manager{dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg)}
+	// Built-in C2 (phase-1 tcp_reverse): storage under <data>/c2, listeners the
+	// DB marks running are re-armed, the session watchdog reaps stale implants.
+	m.c2mgr = c2.NewManager(pg, c2.StdLogger(), filepath.Join(dir, "c2"))
+	m.c2mgr.RestoreRunningListeners()
+	m.c2watchdog = c2.NewSessionWatchdog(m.c2mgr)
+	go m.c2watchdog.Run(context.Background())
 	// Behind any proxy in the path (the recording proxy, the global egress proxy,
 	// or a custom tool's own proxy) the proxy chooses the address, so a target
 	// approval is name-only.
@@ -917,8 +926,17 @@ func (m *Manager) Close() error {
 	if m.traffic != nil {
 		m.traffic.Close()
 	}
+	if m.c2watchdog != nil {
+		m.c2watchdog.Stop()
+	}
+	if m.c2mgr != nil {
+		m.c2mgr.Close()
+	}
 	return m.pg.Close()
 }
+
+// C2 returns the built-in C2 manager (nil when the server runs without PG).
+func (m *Manager) C2() *c2.Manager { return m.c2mgr }
 
 // isTerminalStatus reports whether a task status is terminal (done/failed/timeout).
 // Package-local shim over db.IsTerminal so all server files share one definition.

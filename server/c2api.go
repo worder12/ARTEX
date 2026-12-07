@@ -1,0 +1,376 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/Autumn-27/artex/c2"
+	"github.com/Autumn-27/artex/db"
+)
+
+// --- C2 REST + SSE surface ---
+//
+// Thin transport layer over c2.Manager: listeners CRUD + start/stop, session
+// listing, task enqueue/inspect/cancel, one-liner generation and the live event
+// stream. Sensitive columns (encryption_key, implant_token) never serialize
+// (json:"-"); the manager is unavailable (no PG) → 503 c2_disabled.
+
+// c2mgr returns the engine's C2 manager or writes the 503 and returns nil.
+func (s *Server) c2mgr(w http.ResponseWriter) *c2.Manager {
+	m := s.m.C2()
+	if m == nil {
+		writeErr(w, 503, "c2_disabled")
+		return nil
+	}
+	return m
+}
+
+// c2Error maps a *c2.CommonError to its HTTP status; other errors → 500.
+func c2Error(w http.ResponseWriter, err error) {
+	var ce *c2.CommonError
+	if errors.As(err, &ce) {
+		writeErr(w, ce.HTTP, ce.Message)
+		return
+	}
+	writeErr(w, 500, err.Error())
+}
+
+// --- listeners ---
+
+func (s *Server) c2ListListeners(w http.ResponseWriter, r *http.Request) {
+	m := s.c2mgr(w)
+	if m == nil {
+		return
+	}
+	listeners, err := m.DB().ListC2Listeners()
+	if err != nil {
+		c2Error(w, err)
+		return
+	}
+	// annotate with the in-memory truth: a crash leaves stale DB rows
+	type row struct {
+		*db.C2Listener
+		Running bool `json:"running"`
+	}
+	out := make([]row, 0, len(listeners))
+	for _, l := range listeners {
+		out = append(out, row{l, m.IsListenerRunning(l.ID)})
+	}
+	writeJSON(w, 200, map[string]any{"listeners": out})
+}
+
+func (s *Server) c2CreateListener(w http.ResponseWriter, r *http.Request) {
+	m := s.c2mgr(w)
+	if m == nil {
+		return
+	}
+	var req struct {
+		Name         string `json:"name"`
+		Type         string `json:"type"`
+		BindHost     string `json:"bind_host"`
+		BindPort     int    `json:"bind_port"`
+		CallbackHost string `json:"callback_host"`
+		Remark       string `json:"remark"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErr(w, 400, "invalid JSON body")
+		return
+	}
+	if strings.TrimSpace(req.Type) == "" {
+		req.Type = string(c2.ListenerTypeTCPReverse)
+	}
+	l, err := m.CreateListener(c2.CreateListenerInput{
+		Name:         req.Name,
+		Type:         req.Type,
+		BindHost:     req.BindHost,
+		BindPort:     req.BindPort,
+		CallbackHost: req.CallbackHost,
+		Remark:       req.Remark,
+	})
+	if err != nil {
+		c2Error(w, err)
+		return
+	}
+	writeJSON(w, 200, l)
+}
+
+func (s *Server) c2StartListener(w http.ResponseWriter, r *http.Request) {
+	m := s.c2mgr(w)
+	if m == nil {
+		return
+	}
+	l, err := m.StartListener(r.PathValue("id"))
+	if err != nil {
+		c2Error(w, err)
+		return
+	}
+	writeJSON(w, 200, l)
+}
+
+func (s *Server) c2StopListener(w http.ResponseWriter, r *http.Request) {
+	m := s.c2mgr(w)
+	if m == nil {
+		return
+	}
+	if err := m.StopListener(r.PathValue("id")); err != nil {
+		c2Error(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) c2DeleteListener(w http.ResponseWriter, r *http.Request) {
+	m := s.c2mgr(w)
+	if m == nil {
+		return
+	}
+	if err := m.DeleteListener(r.PathValue("id")); err != nil {
+		c2Error(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// --- sessions ---
+
+func (s *Server) c2ListSessions(w http.ResponseWriter, r *http.Request) {
+	m := s.c2mgr(w)
+	if m == nil {
+		return
+	}
+	sessions, err := m.DB().ListC2Sessions(db.ListC2SessionsFilter{
+		ListenerID: strings.TrimSpace(r.URL.Query().Get("listener_id")),
+		Status:     strings.TrimSpace(r.URL.Query().Get("status")),
+	})
+	if err != nil {
+		c2Error(w, err)
+		return
+	}
+	if sessions == nil {
+		sessions = []*db.C2Session{}
+	}
+	writeJSON(w, 200, map[string]any{"sessions": sessions})
+}
+
+// --- tasks ---
+
+func (s *Server) c2ListTasks(w http.ResponseWriter, r *http.Request) {
+	m := s.c2mgr(w)
+	if m == nil {
+		return
+	}
+	q := r.URL.Query()
+	tasks, err := m.DB().ListC2Tasks(db.ListC2TasksFilter{
+		SessionID: strings.TrimSpace(q.Get("session_id")),
+		Status:    strings.TrimSpace(q.Get("status")),
+		Limit:     atoiDefault(q.Get("limit"), 100),
+	})
+	if err != nil {
+		c2Error(w, err)
+		return
+	}
+	if tasks == nil {
+		tasks = []*db.C2Task{}
+	}
+	writeJSON(w, 200, map[string]any{"tasks": tasks})
+}
+
+func (s *Server) c2CreateTask(w http.ResponseWriter, r *http.Request) {
+	m := s.c2mgr(w)
+	if m == nil {
+		return
+	}
+	var req struct {
+		SessionID string                 `json:"session_id"`
+		TaskType  string                 `json:"task_type"`
+		Payload   map[string]interface{} `json:"payload"`
+		Source    string                 `json:"source"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErr(w, 400, "invalid JSON body")
+		return
+	}
+	t, err := m.EnqueueTask(c2.EnqueueTaskInput{
+		SessionID: req.SessionID,
+		TaskType:  c2.TaskType(req.TaskType),
+		Payload:   req.Payload,
+		Source:    strDefault(req.Source, "manual"),
+	})
+	if err != nil {
+		c2Error(w, err)
+		return
+	}
+	writeJSON(w, 200, t)
+}
+
+func (s *Server) c2GetTask(w http.ResponseWriter, r *http.Request) {
+	m := s.c2mgr(w)
+	if m == nil {
+		return
+	}
+	t, err := m.DB().GetC2Task(r.PathValue("id"))
+	if err != nil {
+		c2Error(w, err)
+		return
+	}
+	if t == nil {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	writeJSON(w, 200, t)
+}
+
+func (s *Server) c2CancelTask(w http.ResponseWriter, r *http.Request) {
+	m := s.c2mgr(w)
+	if m == nil {
+		return
+	}
+	if err := m.CancelTask(r.PathValue("id")); err != nil {
+		c2Error(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// --- one-liners ---
+
+func (s *Server) c2Oneliner(w http.ResponseWriter, r *http.Request) {
+	m := s.c2mgr(w)
+	if m == nil {
+		return
+	}
+	var req struct {
+		ListenerID string `json:"listener_id"`
+		Kind       string `json:"kind"`
+		Host       string `json:"host"`
+		Port       int    `json:"port"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErr(w, 400, "invalid JSON body")
+		return
+	}
+	if strings.TrimSpace(req.Kind) == "" {
+		req.Kind = string(c2.OnelinerBash)
+	}
+	if !c2.IsValidOnelinerKind(req.Kind) {
+		writeErr(w, 400, "unsupported oneliner kind: "+req.Kind)
+		return
+	}
+	// With a listener_id the host/port default from the listener (callback_host
+	// first, bind_host as fallback); explicit fields win.
+	if id := strings.TrimSpace(req.ListenerID); id != "" {
+		l, err := m.DB().GetC2Listener(id)
+		if err != nil {
+			c2Error(w, err)
+			return
+		}
+		if l == nil {
+			writeErr(w, 404, "listener not found")
+			return
+		}
+		if strings.TrimSpace(req.Host) == "" {
+			req.Host = c2.ResolveBeaconDialHost(l, "", c2.StdLogger(), l.ID)
+		}
+		if req.Port == 0 {
+			req.Port = l.BindPort
+		}
+	}
+	cmd, err := c2.GenerateOneliner(c2.OnelinerInput{
+		Kind: c2.OnelinerKind(req.Kind),
+		Host: req.Host,
+		Port: req.Port,
+	})
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"oneliner": cmd,
+		"kind":     req.Kind,
+		"host":     req.Host,
+		"port":     req.Port,
+	})
+}
+
+// --- events ---
+
+func (s *Server) c2ListEvents(w http.ResponseWriter, r *http.Request) {
+	m := s.c2mgr(w)
+	if m == nil {
+		return
+	}
+	events, err := m.DB().ListC2Events(atoiDefault(r.URL.Query().Get("limit"), 100))
+	if err != nil {
+		c2Error(w, err)
+		return
+	}
+	if events == nil {
+		events = []*db.C2Event{}
+	}
+	writeJSON(w, 200, map[string]any{"events": events})
+}
+
+func (s *Server) c2StreamEvents(w http.ResponseWriter, r *http.Request) {
+	m := s.c2mgr(w)
+	if m == nil {
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeErr(w, 500, "streaming unsupported")
+		return
+	}
+	tok := extractToken(r)
+	if !s.sessionOK(tok) {
+		writeErr(w, 401, "token is invalid or expired")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	sub := m.EventBus().Subscribe("api_"+r.RemoteAddr, 256,
+		strings.TrimSpace(r.URL.Query().Get("session_id")),
+		strings.TrimSpace(r.URL.Query().Get("category")), nil)
+	defer m.EventBus().Unsubscribe(sub.ID)
+
+	// recent history first, then the live tail
+	events, _ := m.DB().ListC2Events(50)
+	for i := len(events) - 1; i >= 0; i-- {
+		b, _ := json.Marshal(events[i])
+		fmt.Fprintf(w, "data: %s\n\n", b)
+	}
+	flusher.Flush()
+
+	heartbeat := time.NewTicker(20 * time.Second)
+	defer heartbeat.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-heartbeat.C:
+			fmt.Fprint(w, ": keepalive\n\n")
+			flusher.Flush()
+		case e, ok := <-sub.Ch:
+			if !ok {
+				return
+			}
+			b, _ := json.Marshal(e)
+			fmt.Fprintf(w, "data: %s\n\n", b)
+			flusher.Flush()
+		}
+	}
+}
+
+// strDefault mirrors the c2 package's strOr for request defaults.
+func strDefault(v, def string) string {
+	if strings.TrimSpace(v) == "" {
+		return def
+	}
+	return v
+}
