@@ -113,13 +113,15 @@ func (m *Manager) Close() {
 
 // CreateListenerInput is the validated/trimmed creation payload.
 type CreateListenerInput struct {
-	Name         string
-	Type         string
-	BindHost     string
-	BindPort     int
-	Remark       string
-	Config       *ListenerConfig
-	CallbackHost string
+	Name          string
+	Type          string
+	BindHost      string
+	BindPort      int
+	Remark        string
+	Config        *ListenerConfig
+	CallbackHost  string
+	CallbackPort  int
+	CallbackScheme string
 }
 
 // CreateListener validates, generates keys and persists. It does not start.
@@ -147,6 +149,12 @@ func (m *Manager) CreateListener(in CreateListenerInput) (*db.C2Listener, error)
 			return nil, &CommonError{Code: "invalid_callback_host", Message: err.Error(), HTTP: 400}
 		}
 		cfg.CallbackHost = ch
+	}
+	if in.CallbackPort > 0 && in.CallbackPort <= 65535 {
+		cfg.CallbackPort = in.CallbackPort
+	}
+	if s := strings.ToLower(strings.TrimSpace(in.CallbackScheme)); s == "http" || s == "https" {
+		cfg.CallbackScheme = s
 	}
 	cfg.ApplyDefaults()
 	// tcp_reverse has no CSB1 beacon server yet: rejecting classic shells

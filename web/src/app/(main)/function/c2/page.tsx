@@ -103,6 +103,8 @@ export default function C2Page() {
     type: "http_beacon",
     port: "4443",
     callback_host: "",
+    callback_port: "",
+    callback_scheme: "https",
   });
 
   const [onelinerFor, setOnelinerFor] = React.useState<C2Listener | null>(null);
@@ -181,12 +183,21 @@ export default function C2Page() {
         type: form.type,
         bind_port: port,
         callback_host: form.callback_host.trim() || undefined,
+        callback_port: Number.parseInt(form.callback_port, 10) || undefined,
+        callback_scheme: form.callback_host.trim() ? form.callback_scheme : undefined,
       })
       .then((l) => api.c2StartListener(l.id))
       .then(() => {
         toast.success(t("Listener created and started"));
         setCreateOpen(false);
-        setForm({ name: "", type: "http_beacon", port: "4443", callback_host: "" });
+        setForm({
+          name: "",
+          type: "http_beacon",
+          port: "4443",
+          callback_host: "",
+          callback_port: "",
+          callback_scheme: "https",
+        });
         refresh();
       })
       .catch((e) => toast.error(t("Create failed: {error}", { error: (e as Error).message })));
@@ -490,6 +501,34 @@ export default function C2Page() {
                 placeholder={t("Required for remote targets; leave empty for localhost")}
               />
             </div>
+            {form.callback_host.trim() !== "" && (
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label className="text-xs">{t("Public Port (behind CDN/tunnel, e.g. 443)")}</Label>
+                  <Input
+                    type="number"
+                    value={form.callback_port}
+                    onChange={(e) => setForm({ ...form, callback_port: e.target.value })}
+                    placeholder={t("same as bind port")}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs">{t("Public Scheme")}</Label>
+                  <Select
+                    value={form.callback_scheme}
+                    onValueChange={(v) => setForm({ ...form, callback_scheme: v })}
+                  >
+                    <SelectTrigger className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="https">https</SelectItem>
+                      <SelectItem value="http">http</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+            )}
             <p className="text-muted-foreground text-xs">
               {t(
                 "http_beacon works through egress firewalls and can sit behind a CDN; tcp_reverse gives an interactive shell on the local network.",

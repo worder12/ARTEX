@@ -528,6 +528,8 @@ export const api = {
     type: string;
     bind_port: number;
     callback_host?: string;
+    callback_port?: number;
+    callback_scheme?: string;
     remark?: string;
   }) => post<C2Listener>("/c2/listeners", input),
   c2StartListener: (id: string) => post<C2Listener>(`/c2/listeners/${encodeURIComponent(id)}/start`),

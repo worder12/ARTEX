@@ -2645,5 +2645,8 @@
   "Run": "执行",
   "Sending…": "发送中…",
   "Generation failed: {error}": "生成失败:{error}",
-  "Delete listener \"{name}\"? Its sessions and tasks are removed too.": "删除监听器「{name}」?其会话和任务将一并删除。"
+  "Delete listener \"{name}\"? Its sessions and tasks are removed too.": "删除监听器「{name}」?其会话和任务将一并删除。",
+  "Public Port (behind CDN/tunnel, e.g. 443)": "对外端口(CDN/隧道场景,如 443)",
+  "same as bind port": "同监听端口",
+  "Public Scheme": "对外协议"
 }

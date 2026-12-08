@@ -70,12 +70,14 @@ func (s *Server) c2CreateListener(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Name         string `json:"name"`
-		Type         string `json:"type"`
-		BindHost     string `json:"bind_host"`
-		BindPort     int    `json:"bind_port"`
-		CallbackHost string `json:"callback_host"`
-		Remark       string `json:"remark"`
+		Name          string `json:"name"`
+		Type          string `json:"type"`
+		BindHost      string `json:"bind_host"`
+		BindPort      int    `json:"bind_port"`
+		CallbackHost  string `json:"callback_host"`
+		CallbackPort  int    `json:"callback_port"`
+		CallbackScheme string `json:"callback_scheme"`
+		Remark        string `json:"remark"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		writeErr(w, 400, "invalid JSON body")
@@ -85,12 +87,14 @@ func (s *Server) c2CreateListener(w http.ResponseWriter, r *http.Request) {
 		req.Type = string(c2.ListenerTypeTCPReverse)
 	}
 	l, err := m.CreateListener(c2.CreateListenerInput{
-		Name:         req.Name,
-		Type:         req.Type,
-		BindHost:     req.BindHost,
-		BindPort:     req.BindPort,
-		CallbackHost: req.CallbackHost,
-		Remark:       req.Remark,
+		Name:           req.Name,
+		Type:           req.Type,
+		BindHost:       req.BindHost,
+		BindPort:       req.BindPort,
+		CallbackHost:   req.CallbackHost,
+		CallbackPort:   req.CallbackPort,
+		CallbackScheme: req.CallbackScheme,
+		Remark:         req.Remark,
 	})
 	if err != nil {
 		c2Error(w, err)
@@ -282,12 +286,27 @@ func (s *Server) c2Oneliner(w http.ResponseWriter, r *http.Request) {
 			req.Port = l.BindPort
 		}
 		in.Host, in.Port = req.Host, req.Port
-		if c2.OnelinerKind(req.Kind) == c2.OnelinerCurl {
-			scheme := "http"
-			if l.Type == string(c2.ListenerTypeHTTPSBeacon) {
-				scheme = "https"
+		if cfg := parseListenerConfig(l); cfg != nil {
+			if cfg.CallbackPort > 0 {
+				in.Port = cfg.CallbackPort
+				req.Port = cfg.CallbackPort
 			}
-			in.HTTPBaseURL = fmt.Sprintf("%s://%s:%d", scheme, req.Host, req.Port)
+		}
+		if c2.OnelinerKind(req.Kind) == c2.OnelinerCurl {
+			scheme := ""
+			if cfg := parseListenerConfig(l); cfg != nil {
+				scheme = cfg.CallbackScheme
+			}
+			if scheme == "" {
+				scheme = "http"
+				if l.Type == string(c2.ListenerTypeHTTPSBeacon) {
+					scheme = "https"
+				}
+			}
+			in.HTTPBaseURL = fmt.Sprintf("%s://%s:%d", scheme, in.Host, in.Port)
+			if scheme == "https" && in.Port == 443 {
+				in.HTTPBaseURL = fmt.Sprintf("https://%s", in.Host) // canonical, no :443
+			}
 			in.ImplantToken = l.ImplantToken
 		}
 	}
@@ -404,6 +423,18 @@ func (s *Server) c2StreamEvents(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+}
+
+// parseListenerConfig decodes a listener's config_json (nil on error/empty).
+func parseListenerConfig(l *db.C2Listener) *c2.ListenerConfig {
+	if l == nil || l.ConfigJSON == "" {
+		return nil
+	}
+	cfg := &c2.ListenerConfig{}
+	if err := json.Unmarshal([]byte(l.ConfigJSON), cfg); err != nil {
+		return nil
+	}
+	return cfg
 }
 
 // strDefault mirrors the c2 package's strOr for request defaults.

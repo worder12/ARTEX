@@ -131,6 +131,12 @@ type ListenerConfig struct {
 	// CallbackHost is the host implants dial back to (NAT/container scenarios
 	// where bind_host is not the address the target sees).
 	CallbackHost string `json:"callback_host,omitempty"`
+	// CallbackPort is the port implants dial (0 = bind_port). Behind a CDN/
+	// tunnel the public port differs from the bind port (e.g. 443 vs 4443).
+	CallbackPort int `json:"callback_port,omitempty"`
+	// CallbackScheme overrides the URL scheme derived from the listener type
+	// ("https" when a plain-HTTP listener sits behind a TLS-terminating proxy).
+	CallbackScheme string `json:"callback_scheme,omitempty"`
 	// AllowLegacyShell admits unencrypted classic reverse shells (bash -i >&
 	// /dev/tcp, nc, ...). Meaningful for tcp_reverse only; ARTEX has no CSB1
 	// beacon server yet, so tcp listeners always accept classic shells.
