@@ -293,19 +293,25 @@ func (s *Server) c2Oneliner(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if c2.OnelinerKind(req.Kind) == c2.OnelinerCurl {
-			scheme := ""
-			if cfg := parseListenerConfig(l); cfg != nil {
-				scheme = cfg.CallbackScheme
-			}
-			if scheme == "" {
-				scheme = "http"
-				if l.Type == string(c2.ListenerTypeHTTPSBeacon) {
-					scheme = "https"
+			if c2.IsCallbackURL(in.Host) {
+				// callback_host stored as a full CDN-fronted URL — use verbatim;
+				// scheme/port overrides don't apply to an already-complete URL.
+				in.HTTPBaseURL = strings.TrimRight(in.Host, "/")
+			} else {
+				scheme := ""
+				if cfg := parseListenerConfig(l); cfg != nil {
+					scheme = cfg.CallbackScheme
 				}
-			}
-			in.HTTPBaseURL = fmt.Sprintf("%s://%s:%d", scheme, in.Host, in.Port)
-			if scheme == "https" && in.Port == 443 {
-				in.HTTPBaseURL = fmt.Sprintf("https://%s", in.Host) // canonical, no :443
+				if scheme == "" {
+					scheme = "http"
+					if l.Type == string(c2.ListenerTypeHTTPSBeacon) {
+						scheme = "https"
+					}
+				}
+				in.HTTPBaseURL = fmt.Sprintf("%s://%s:%d", scheme, in.Host, in.Port)
+				if scheme == "https" && in.Port == 443 {
+					in.HTTPBaseURL = fmt.Sprintf("https://%s", in.Host) // canonical, no :443
+				}
 			}
 			in.ImplantToken = l.ImplantToken
 		}
