@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"strings"
 	"time"
@@ -28,6 +29,41 @@ import (
 // c2PortRange is the listener port window the container maps and the firewall
 // opens (docker-compose 4441-4450 ↔ host 4441-4450).
 var c2PortRange = [2]int{4441, 4450}
+
+// findPublicEntry returns the running beacon listener already bound to the
+// given public URL (config callback_host match), or nil.
+func (s *Server) findPublicEntry(m *c2.Manager, publicURL string) *db.C2Listener {
+	want := strings.TrimRight(strings.TrimSpace(publicURL), "/")
+	listeners, err := m.DB().ListC2Listeners()
+	if err != nil {
+		return nil
+	}
+	for _, l := range listeners {
+		if l.Type != string(c2.ListenerTypeHTTPBeacon) && l.Type != string(c2.ListenerTypeHTTPSBeacon) {
+			continue
+		}
+		if !m.IsListenerRunning(l.ID) {
+			continue
+		}
+		if cfg := parseListenerConfig(l); cfg != nil && strings.TrimRight(strings.TrimSpace(cfg.CallbackHost), "/") == want {
+			return l
+		}
+	}
+	return nil
+}
+
+// portTaken reports whether any listener row already owns the port.
+func (s *Server) portTaken(m *c2.Manager, port int) bool {
+	listeners, err := m.DB().ListC2Listeners()
+	if err == nil {
+		for _, l := range listeners {
+			if l.BindPort == port {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // c2Tools returns the agent C2 tool set; nil-safe when the module is off.
 func (s *Server) c2Tools() []actool.CoreTool {
@@ -116,6 +152,38 @@ func (s *Server) toolC2Stage() actool.CoreTool {
 			callback := strings.TrimSpace(a.CallbackHost)
 			if isCurl && callback == "" {
 				callback = c2PublicURL(s.m.pg)
+			}
+			// CF-fronted mode has exactly ONE public entry: the listener behind
+			// the tunnel route (e.g. c2.domain → localhost:4443). Any other port
+			// has no route, so a beacon dialing the domain would land on the
+			// wrong listener and 404 forever. So: reuse the listener already
+			// bound to this public URL; only create one when none exists
+			// (preferring the routed port 4443).
+			if isCurl && c2.IsCallbackURL(callback) {
+				if existing := s.findPublicEntry(m, callback); existing != nil {
+					oneliner, err := c2.GenerateOneliner(c2.OnelinerInput{
+						Kind:         c2.OnelinerCurl,
+						HTTPBaseURL:  strings.TrimRight(callback, "/"),
+						ImplantToken: existing.ImplantToken,
+					})
+					if err != nil {
+						return actool.Errorf("generate oneliner: " + err.Error()), nil
+					}
+					log.Printf("[c2-stage] reusing public entry %s (%s:%d) for %s", existing.ID, existing.BindHost, existing.BindPort, name)
+					return jsonResult(map[string]any{
+						"listener_id":   existing.ID,
+						"port":          existing.BindPort,
+						"callback_host": strings.TrimRight(callback, "/"),
+						"kind":          kind,
+						"oneliner":      oneliner,
+						"hint":          "run the oneliner on the target, then poll c2_sessions (listener_id above) until it checks in",
+					})
+				}
+				if port != 4443 { // prefer the port the tunnel routes to
+					if taken := s.portTaken(m, 4443); !taken {
+						port = 4443
+					}
+				}
 			}
 			created, err := m.CreateListener(c2.CreateListenerInput{
 				Name:         name,
