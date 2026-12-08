@@ -145,7 +145,17 @@ func (m *Manager) CreateListener(in CreateListenerInput) (*db.C2Listener, error)
 		cfg = &cp
 	}
 	if ch := strings.TrimSpace(in.CallbackHost); ch != "" {
-		if err := ValidateBeaconDialHost(ch); err != nil {
+		isBeacon := strings.ToLower(strings.TrimSpace(in.Type)) != string(ListenerTypeTCPReverse)
+		if IsCallbackURL(ch) {
+			// full http(s):// URL: the CDN-fronted form, beacons only (tcp
+			// one-liners dial a bare host:port).
+			if !isBeacon {
+				return nil, &CommonError{Code: "invalid_callback_host", Message: "tcp_reverse callback must be a bare host, not a URL", HTTP: 400}
+			}
+			if err := ValidateCallbackURL(ch); err != nil {
+				return nil, &CommonError{Code: "invalid_callback_host", Message: err.Error(), HTTP: 400}
+			}
+		} else if err := ValidateBeaconDialHost(ch); err != nil {
 			return nil, &CommonError{Code: "invalid_callback_host", Message: err.Error(), HTTP: 400}
 		}
 		cfg.CallbackHost = ch

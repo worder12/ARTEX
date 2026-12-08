@@ -531,7 +531,7 @@ export default function C2Page() {
             )}
             <p className="text-muted-foreground text-xs">
               {t(
-                "http_beacon works through egress firewalls and can sit behind a CDN; tcp_reverse gives an interactive shell on the local network.",
+                "http_beacon works through egress firewalls and can sit behind a CDN — fill the callback host as the full https:// URL and the target never sees this server's IP. tcp_reverse gives an interactive shell on the local network (bare IP/domain only).",
               )}
             </p>
           </div>

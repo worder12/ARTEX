@@ -3,6 +3,7 @@ package c2
 import (
 	"fmt"
 	"net"
+	"net/url"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
@@ -89,4 +90,42 @@ func detectExternalIP() string {
 		}
 	}
 	return ""
+}
+
+// IsCallbackURL reports whether s is a full http(s):// URL — the CDN-fronted
+// callback form (e.g. https://c2.example.com). Bare hosts return false.
+func IsCallbackURL(s string) bool {
+	s = strings.TrimSpace(s)
+	if !strings.HasPrefix(s, "http://") && !strings.HasPrefix(s, "https://") {
+		return false
+	}
+	_, err := url.ParseRequestURI(s) // parseable; deep validation in ValidateCallbackURL
+	return err == nil
+}
+
+// ValidateCallbackURL accepts http(s)://host[:port] with no path/query/userinfo
+// — the form the curl beacon can dial directly. The host part goes through the
+// same bare-host validation.
+func ValidateCallbackURL(raw string) error {
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("callback URL must be http:// or https://host[:port]")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("callback URL scheme must be http or https")
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("callback URL must not carry credentials, query or fragment")
+	}
+	if u.Path != "" && u.Path != "/" {
+		return fmt.Errorf("callback URL must not carry a path")
+	}
+	if p := u.Port(); p != "" {
+		var port int
+		if _, err := fmt.Sscanf(p, "%d", &port); err != nil || port < 1 || port > 65535 {
+			return fmt.Errorf("callback URL port must be in 1..65535")
+		}
+	}
+	return ValidateBeaconDialHost(u.Hostname())
 }

@@ -185,8 +185,11 @@ func (l *HTTPBeaconListener) handleCheckIn(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	// curl clients may not fill identity fields: derive a stable uuid from the
-	// peer IP + the per-run session token, so the same origin keeps one session
-	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	// peer IP + the per-run session token, so the same origin keeps one session.
+	// Behind the CF tunnel every connection arrives from local cloudflared, so
+	// the real peer IP only exists in the edge-injected headers — trusted only
+	// when RemoteAddr is loopback (a direct implant cannot spoof that).
+	host := beaconClientIP(r)
 	sessionToken := r.Header.Get("X-Session-Token")
 	if strings.TrimSpace(req.ImplantUUID) == "" {
 		req.ImplantUUID = "curl_" + httpIdentityHash(host+l.rec.ID+sessionToken)
@@ -406,6 +409,31 @@ func (l *HTTPBeaconListener) handleUpload(w http.ResponseWriter, r *http.Request
 // ---------------------------------------------------------------------------
 // auth / output helpers
 // ---------------------------------------------------------------------------
+
+// beaconClientIP resolves the implant's real IP: CF-Connecting-IP (or the
+// first X-Forwarded-For hop) when the request arrived through local forwarding
+// (the cloudflared tunnel via loopback, or docker-proxy via the bridge network
+// — both RFC1918 sources), otherwise the socket peer. A direct implant cannot
+// spoof the header: its RemoteAddr is its own public address.
+func beaconClientIP(r *http.Request) string {
+	peer, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if pip := net.ParseIP(peer); pip != nil && (pip.IsLoopback() || pip.IsPrivate()) {
+		if v := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); v != "" {
+			return firstIPList(v)
+		}
+		if v := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); v != "" {
+			return firstIPList(v)
+		}
+	}
+	return peer
+}
+
+func firstIPList(v string) string {
+	if i := strings.IndexByte(v, ','); i >= 0 {
+		v = v[:i]
+	}
+	return strings.TrimSpace(v)
+}
 
 // authenticatesSession verifies the caller holds the session's bound token.
 func (l *HTTPBeaconListener) authenticatesSession(r *http.Request, session *db.C2Session) bool {

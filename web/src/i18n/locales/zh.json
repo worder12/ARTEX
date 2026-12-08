@@ -2648,5 +2648,7 @@
   "Delete listener \"{name}\"? Its sessions and tasks are removed too.": "删除监听器「{name}」?其会话和任务将一并删除。",
   "Public Port (behind CDN/tunnel, e.g. 443)": "对外端口(CDN/隧道场景,如 443)",
   "same as bind port": "同监听端口",
-  "Public Scheme": "对外协议"
+  "Public Scheme": "对外协议",
+  "Callback Host (https:// domain hides the server IP)": "回连地址(https:// 域名可隐藏服务器 IP)",
+  "http_beacon works through egress firewalls and can sit behind a CDN — fill the callback host as the full https:// URL and the target never sees this server's IP. tcp_reverse gives an interactive shell on the local network (bare IP/domain only).": "http_beacon 可穿过出站防火墙并支持挂 CDN——回连地址填完整 https:// 网址,目标就永远看不到本服务器 IP。tcp_reverse 适合内网交互式 shell(只能填裸 IP/域名)。"
 }

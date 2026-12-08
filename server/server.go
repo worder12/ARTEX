@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/c2"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
@@ -3878,6 +3879,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"llm_pool_enabled":       s.m.LLMPoolEnabled(),
 		// Global output language for agent narrative ("" = off/English; "zh" = Simplified Chinese).
 		"output_language": agent.OutputLanguage(),
+		"c2_public_base_url": c2PublicURL(s.m.pg),
 		"llm_pool_bind_fallback": s.m.LLMPoolBindFallback(),
 		// operation-constraint injection scope (default both on): splices this task's allow/deny constraints into the matching agents' system prompts.
 		"constraints_inject_planner": s.constraintInjectPlanner(),
@@ -3937,6 +3939,20 @@ func (s *Server) pgDetectPython(w http.ResponseWriter, r *http.Request) {
 // commands, paths) is never translated — the appended directive enforces that.
 const settingOutputLanguage = "output_language"
 
+// c2PublicURL reads the stored public C2 base URL ("" when unset).
+func c2PublicURL(pg *db.DB) string {
+	if pg == nil {
+		return ""
+	}
+	v, _, _ := pg.GetSetting(settingC2PublicURL)
+	return strings.TrimSpace(v)
+}
+
+// settingC2PublicURL is the public base URL CDN-fronting the C2 http_beacon
+// listeners ("" = none). c2_stage uses it as the default callback so generated
+// payloads dial the domain instead of the server IP — the origin stays hidden.
+const settingC2PublicURL = "c2_public_base_url"
+
 // putSettings applies a settings change. Toggling traffic_capture rebuilds the
 // agents (applyLLM) so the new proxy/traffic-tools/prompt state takes hold — when
 // off, agents get no proxy config, no traffic tools, and no proxy prompt content.
@@ -3982,6 +3998,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// Global output language for agent narrative (reports/reasoning/conclusions):
 		// "" (default/English) or "zh" (Simplified Chinese). Applies to the next run, no agent rebuild.
 		OutputLanguage *string `json:"output_language"`
+		// Public C2 base URL (https://c2.example.com style) fronting http_beacon
+		// listeners through a CDN/tunnel; "" = off. Read per c2_stage call.
+		C2PublicURL *string `json:"c2_public_base_url"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -4014,6 +4033,23 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		agent.SetOutputLanguage(v)
+	}
+	if req.C2PublicURL != nil {
+		v := strings.TrimSpace(*req.C2PublicURL)
+		if v != "" {
+			if !c2.IsCallbackURL(v) {
+				writeErr(w, 400, "c2_public_base_url must be an http:// or https:// URL")
+				return
+			}
+			if err := c2.ValidateCallbackURL(v); err != nil {
+				writeErr(w, 400, err.Error())
+				return
+			}
+		}
+		if err := s.m.pg.SetSetting(settingC2PublicURL, v); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
 	}
 	// A masked placeholder echoed back keeps the stored secret, like null.
 	req.BraveKey, req.TavilyKey, req.KeenableKey = keepIfMasked(req.BraveKey), keepIfMasked(req.TavilyKey), keepIfMasked(req.KeenableKey)
