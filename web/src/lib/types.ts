@@ -1731,3 +1731,74 @@ export interface InterceptExecution {
   seq: number;
   items: Activity[];
 }
+
+// ---- C2 (built-in command & control) ----
+
+// One reverse handler. `running` is the in-memory truth on top of the stored status.
+export interface C2Listener {
+  id: string;
+  name: string;
+  type: string; // tcp_reverse | http_beacon | https_beacon
+  bindHost: string;
+  bindPort: number;
+  status: string; // stopped | running | error
+  configJson: string;
+  remark: string;
+  createdAt: string;
+  startedAt?: string;
+  lastError?: string;
+  running?: boolean;
+}
+
+// One implant that has checked in through a listener.
+export interface C2Session {
+  id: string;
+  listenerId: string;
+  implantUuid: string;
+  hostname: string;
+  username: string;
+  os: string;
+  arch: string;
+  pid: number;
+  processName: string;
+  isAdmin: boolean;
+  internalIp: string;
+  externalIp: string;
+  userAgent: string;
+  sleepSeconds: number;
+  jitterPercent: number;
+  status: string; // active | sleeping | dead | killed
+  firstSeenAt: string;
+  lastCheckIn: string;
+  note: string;
+}
+
+// One command queued/executed on a session.
+export interface C2Task {
+  id: string;
+  sessionId: string;
+  taskType: string;
+  status: string; // queued | sent | running | success | failed | cancelled
+  resultText?: string;
+  resultBlobPath?: string;
+  error?: string;
+  source: string; // manual | ai | api
+  approvalStatus?: string;
+  createdAt: string;
+  sentAt?: string;
+  startedAt?: string;
+  completedAt?: string;
+  durationMs?: number;
+  payload?: Record<string, unknown>;
+}
+
+// One audit/live event row.
+export interface C2Event {
+  id: string;
+  level: string; // info | warn | critical
+  category: string; // listener | session | task | opsec
+  sessionId?: string;
+  taskId?: string;
+  message: string;
+  createdAt: string;
+}

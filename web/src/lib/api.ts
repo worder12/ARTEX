@@ -108,6 +108,10 @@ import type {
   TrafficResp,
   TrafficStreamPage,
   UsageStats,
+  C2Event,
+  C2Listener,
+  C2Session,
+  C2Task,
   WorkspaceFile,
   WorkspaceListing,
 } from "@/lib/types";
@@ -515,6 +519,37 @@ export const api = {
     a.remove();
     URL.revokeObjectURL(objUrl);
   },
+
+  // ---- c2 (built-in command & control) ----
+  c2Listeners: () =>
+    get<{ listeners: C2Listener[] }>("/c2/listeners").then((r) => ({ listeners: arr(r.listeners) })),
+  c2CreateListener: (input: {
+    name: string;
+    type: string;
+    bind_port: number;
+    callback_host?: string;
+    remark?: string;
+  }) => post<C2Listener>("/c2/listeners", input),
+  c2StartListener: (id: string) => post<C2Listener>(`/c2/listeners/${encodeURIComponent(id)}/start`),
+  c2StopListener: (id: string) => post<{ ok: boolean }>(`/c2/listeners/${encodeURIComponent(id)}/stop`),
+  c2DeleteListener: (id: string) => del<{ ok: boolean }>(`/c2/listeners/${encodeURIComponent(id)}`),
+  c2Sessions: (listenerId = "") =>
+    get<{ sessions: C2Session[] }>(
+      `/c2/sessions${listenerId ? `?listener_id=${encodeURIComponent(listenerId)}` : ""}`,
+    ).then((r) => ({ sessions: arr(r.sessions) })),
+  c2Tasks: (sessionId: string, limit = 100) =>
+    get<{ tasks: C2Task[] }>(
+      `/c2/tasks?session_id=${encodeURIComponent(sessionId)}&limit=${limit}`,
+    ).then((r) => ({ tasks: arr(r.tasks) })),
+  c2CreateTask: (input: {
+    session_id: string;
+    task_type: string;
+    payload?: Record<string, unknown>;
+  }) => post<C2Task>("/c2/tasks", input),
+  c2Oneliner: (input: { listener_id?: string; kind?: string; host?: string; port?: number }) =>
+    post<{ oneliner: string; kind: string; host: string; port: number }>("/c2/oneliner", input),
+  c2Events: (limit = 100) =>
+    get<{ events: C2Event[] }>(`/c2/events?limit=${limit}`).then((r) => ({ events: arr(r.events) })),
 
   // ---- assets ----
   // Server-side paginated: pass limit/offset, get back the page + full match total.
