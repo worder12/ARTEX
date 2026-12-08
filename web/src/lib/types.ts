@@ -1802,3 +1802,20 @@ export interface C2Event {
   message: string;
   createdAt: string;
 }
+
+// One row of a session file listing (find -printf on the target).
+export interface C2DirEntry {
+  name: string;
+  dir: boolean;
+  size: number;
+  mtime: number; // unix seconds
+}
+
+// One parsed `ps` row from a session.
+export interface C2ProcessRow {
+  user: string;
+  pid: number;
+  ppid?: number;
+  time?: string;
+  cmd: string;
+}

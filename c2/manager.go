@@ -515,6 +515,38 @@ func (m *Manager) EnqueueTask(in EnqueueTaskInput) (*db.C2Task, error) {
 	return task, nil
 }
 
+// RunTaskSync enqueues a task and blocks until it reaches a terminal state or
+// the timeout fires (then it is cancelled). This is the operator-UI helper:
+// one call = command + result. Beacons poll every sleep interval, so the
+// practical floor is one beacon cycle (~5s on defaults).
+func (m *Manager) RunTaskSync(sessionID string, t TaskType, payload map[string]interface{}, timeout time.Duration) (*db.C2Task, error) {
+	if timeout <= 0 {
+		timeout = 60 * time.Second
+	}
+	task, err := m.EnqueueTask(EnqueueTaskInput{SessionID: sessionID, TaskType: t, Payload: payload, Source: "api"})
+	if err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		cur, err := m.dbb.GetC2Task(task.ID)
+		if err != nil {
+			return nil, err
+		}
+		if cur == nil {
+			return nil, ErrTaskNotFound
+		}
+		if cur.Status == string(TaskSuccess) || cur.Status == string(TaskFailed) || cur.Status == string(TaskCancelled) {
+			return cur, nil
+		}
+		if time.Now().After(deadline) {
+			_ = m.CancelTask(task.ID)
+			return nil, &CommonError{Code: "task_timeout", Message: "target did not answer in time (session asleep or offline)", HTTP: 504}
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
 // CancelTask cancels a still-queued/sent task.
 func (m *Manager) CancelTask(taskID string) error {
 	t, err := m.dbb.GetC2Task(taskID)

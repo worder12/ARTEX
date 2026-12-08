@@ -82,6 +82,8 @@ const (
 	TaskTypePs         TaskType = "ps"
 	TaskTypeKillProc   TaskType = "kill_proc"
 	TaskTypeUpload     TaskType = "upload"
+	TaskTypeListDir    TaskType = "list_dir"   // structured directory listing (find -printf)
+	TaskTypeFileDelete TaskType = "file_delete" // remove one file on the target
 	TaskTypeDownload   TaskType = "download"
 	TaskTypeScreenshot TaskType = "screenshot"
 	TaskTypeSleep      TaskType = "sleep"
@@ -93,7 +95,7 @@ const (
 func AllTaskTypes() []TaskType {
 	return []TaskType{
 		TaskTypeExec, TaskTypeShell,
-		TaskTypePwd, TaskTypeCd, TaskTypeLs, TaskTypePs, TaskTypeKillProc,
+		TaskTypePwd, TaskTypeCd, TaskTypeLs, TaskTypePs, TaskTypeKillProc, TaskTypeListDir, TaskTypeFileDelete,
 		TaskTypeUpload, TaskTypeDownload, TaskTypeScreenshot,
 		TaskTypeSleep, TaskTypeExit, TaskTypeSelfDelete,
 	}

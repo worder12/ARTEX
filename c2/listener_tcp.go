@@ -378,6 +378,22 @@ func buildTCPCommand(t TaskType, payload map[string]interface{}) (string, bool) 
 			return "", false
 		}
 		return fmt.Sprintf("printf %%s '%s'|base64 -d > %s", content, shellQuote(path)), true
+	case TaskTypeListDir:
+		path, _ := payload["path"].(string)
+		if strings.TrimSpace(path) == "" {
+			path = "."
+		}
+		q := shellQuote(path)
+		// -printf is GNU find: type|size|mtime|name, one per line, machine
+		// parseable. The fallback keeps BSD/macOS targets listable (raw ls).
+		return fmt.Sprintf(
+			`d=%s; if [ -d "$d" ]; then find "$d" -maxdepth 1 -printf '%%y|%%s|%%T@|%%f\n' 2>/dev/null || ls -la "$d"; else echo C2_LS_ERR: not a directory >&2; exit 1; fi`, q), true
+	case TaskTypeFileDelete:
+		path, _ := payload["path"].(string)
+		if strings.TrimSpace(path) == "" {
+			return "", false
+		}
+		return "rm -f " + shellQuote(path), true
 	case TaskTypeExit:
 		return "exit 0", true
 	}

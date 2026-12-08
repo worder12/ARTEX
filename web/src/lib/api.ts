@@ -108,8 +108,10 @@ import type {
   TrafficResp,
   TrafficStreamPage,
   UsageStats,
+  C2DirEntry,
   C2Event,
   C2Listener,
+  C2ProcessRow,
   C2Session,
   C2Task,
   WorkspaceFile,
@@ -539,9 +541,9 @@ export const api = {
     get<{ sessions: C2Session[] }>(
       `/c2/sessions${listenerId ? `?listener_id=${encodeURIComponent(listenerId)}` : ""}`,
     ).then((r) => ({ sessions: arr(r.sessions) })),
-  c2Tasks: (sessionId: string, limit = 100) =>
+  c2Tasks: (sessionId = "", limit = 100) =>
     get<{ tasks: C2Task[] }>(
-      `/c2/tasks?session_id=${encodeURIComponent(sessionId)}&limit=${limit}`,
+      `/c2/tasks${sessionId ? `?session_id=${encodeURIComponent(sessionId)}&limit=${limit}` : `?limit=${limit}`}`,
     ).then((r) => ({ tasks: arr(r.tasks) })),
   c2CreateTask: (input: {
     session_id: string;
@@ -550,6 +552,48 @@ export const api = {
   }) => post<C2Task>("/c2/tasks", input),
   c2Oneliner: (input: { listener_id?: string; kind?: string; host?: string; port?: number }) =>
     post<{ oneliner: string; kind: string; host: string; port: number }>("/c2/oneliner", input),
+  // session-scoped operator helpers (synchronous: one call = task + result;
+  // latency floor is one beacon cycle, ~5s on default sleep)
+  c2SessionFiles: (id: string, path: string) =>
+    get<{ path: string; entries: C2DirEntry[] }>(
+      `/c2/sessions/${encodeURIComponent(id)}/files?path=${encodeURIComponent(path)}`,
+    ).then((r) => ({ path: r.path, entries: arr(r.entries) })),
+  c2SessionProcesses: (id: string) =>
+    get<{ processes: C2ProcessRow[]; raw: string }>(
+      `/c2/sessions/${encodeURIComponent(id)}/processes`,
+    ).then((r) => ({ processes: arr(r.processes), raw: r.raw })),
+  c2SessionUpload: (id: string, path: string, contentB64: string) =>
+    post<{ ok: boolean; path: string; size: number }>(
+      `/c2/sessions/${encodeURIComponent(id)}/upload`,
+      { path, content_b64: contentB64 },
+    ),
+  c2SessionDeleteFile: (id: string, path: string) =>
+    del<{ ok: boolean }>(`/c2/sessions/${encodeURIComponent(id)}/files?path=${encodeURIComponent(path)}`),
+  c2SessionDownload: async (id: string, path: string) => {
+    const token = getToken();
+    const resp = await fetch(`/api/c2/sessions/${encodeURIComponent(id)}/download?path=${encodeURIComponent(path)}`, {
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    });
+    if (!resp.ok) {
+      let msg = `${resp.status}`;
+      try {
+        const j = (await resp.json()) as { error?: string };
+        if (j.error) msg = j.error;
+      } catch {
+        /* binary or non-json */
+      }
+      throw new Error(msg);
+    }
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = path.split("/").pop() || "download.bin";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
   c2Events: (limit = 100) =>
     get<{ events: C2Event[] }>(`/c2/events?limit=${limit}`).then((r) => ({ events: arr(r.events) })),
 
