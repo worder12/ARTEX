@@ -36,6 +36,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Table,
   TableBody,
@@ -97,6 +99,39 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
   const historyRef = React.useRef<string[]>([]);
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const histKey = `artex.c2.hist.${session.id}`;
+
+  // ---- session info panel (left of the terminal) ----
+  const [noteDraft, setNoteDraft] = React.useState(session.note ?? "");
+  const [noteSaving, setNoteSaving] = React.useState(false);
+  const [sleepDraft, setSleepDraft] = React.useState(String(session.sleepSeconds || 5));
+  const [jitterDraft, setJitterDraft] = React.useState(String(session.jitterPercent || 0));
+  React.useEffect(() => {
+    setNoteDraft(session.note ?? "");
+    setSleepDraft(String(session.sleepSeconds || 5));
+    setJitterDraft(String(session.jitterPercent || 0));
+  }, [session.id, session.note, session.sleepSeconds, session.jitterPercent]);
+
+  const saveNote = () => {
+    setNoteSaving(true);
+    api
+      .c2SessionNote(session.id, noteDraft.trim())
+      .then(() => toast.success(t("Note saved")))
+      .catch((e) => toast.error(t("Save failed: {error}", { error: (e as Error).message })))
+      .finally(() => setNoteSaving(false));
+  };
+
+  const saveSleep = () => {
+    const sleep = Number.parseInt(sleepDraft, 10);
+    const jitter = Number.parseInt(jitterDraft, 10);
+    if (!Number.isFinite(sleep) || sleep < 1 || !Number.isFinite(jitter) || jitter < 0 || jitter > 100) {
+      toast.error(t("Sleep must be ≥1s and jitter 0-100"));
+      return;
+    }
+    api
+      .c2SessionSleep(session.id, sleep, jitter)
+      .then(() => toast.success(t("Sleep updated — effective on the next check-in")))
+      .catch((e) => toast.error(t("Update failed: {error}", { error: (e as Error).message })));
+  };
 
   // ---- files ----
   const [fpath, setFpath] = React.useState("/");
@@ -408,7 +443,84 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
   const prompt = `${session.username ?? "?"}@${session.hostname ?? "?"}$`;
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="flex h-full min-h-0">
+      {/* ---- session info (left of the terminal) ---- */}
+      <aside className="flex w-60 shrink-0 flex-col gap-3 overflow-y-auto border-r p-3">
+        <div>
+          <div className="truncate font-mono text-sm font-medium">
+            {session.username}@{session.hostname}
+          </div>
+          <div className="mt-1 flex items-center gap-2">
+            {statusBadge(session.status)}
+            {session.isAdmin && <span className="text-xs text-amber-600">admin</span>}
+          </div>
+        </div>
+        <div className="grid grid-cols-1 gap-1.5 font-mono text-[11px]">
+          <div>
+            <span className="text-muted-foreground">OS/Arch: </span>
+            {session.os}/{session.arch}
+          </div>
+          <div>
+            <span className="text-muted-foreground">{t("Internal IP")}: </span>
+            {session.internalIp || "—"}
+          </div>
+          <div>
+            <span className="text-muted-foreground">{t("External IP")}: </span>
+            {session.externalIp || "—"}
+          </div>
+          <div>
+            <span className="text-muted-foreground">PID: </span>
+            {session.pid || "—"}
+          </div>
+          <div>
+            <span className="text-muted-foreground">{t("First Seen")}: </span>
+            {fmtTime(session.firstSeenAt)}
+          </div>
+          <div>
+            <span className="text-muted-foreground">{t("Last Check-in")}: </span>
+            {fmtTime(session.lastCheckIn)}
+          </div>
+        </div>
+        <div className="space-y-1.5">
+          <Label className="text-[11px]">{t("Main business note")}</Label>
+          <Textarea
+            value={noteDraft}
+            onChange={(e) => setNoteDraft(e.target.value)}
+            placeholder={t("What this target mainly runs — e.g. order API, admin panel, CI runner")}
+            className="min-h-16 text-[11px]"
+          />
+          <Button size="sm" variant="outline" className="h-7 w-full text-[11px]" onClick={saveNote} disabled={noteSaving}>
+            {noteSaving ? t("Saving…") : t("Save note")}
+          </Button>
+        </div>
+        <div className="space-y-1.5">
+          <Label className="text-[11px]">{t("Beacon interval (HTTP sessions)")}</Label>
+          <div className="flex gap-1.5">
+            <Input
+              type="number"
+              min={1}
+              value={sleepDraft}
+              onChange={(e) => setSleepDraft(e.target.value)}
+              className="h-7 text-[11px]"
+              title={t("Sleep (s)")}
+            />
+            <Input
+              type="number"
+              min={0}
+              max={100}
+              value={jitterDraft}
+              onChange={(e) => setJitterDraft(e.target.value)}
+              className="h-7 text-[11px]"
+              title={t("Jitter (%)")}
+            />
+          </div>
+          <Button size="sm" variant="outline" className="h-7 w-full text-[11px]" onClick={saveSleep}>
+            {t("Apply")}
+          </Button>
+        </div>
+      </aside>
+
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <Tabs defaultValue="terminal" className="flex h-full min-h-0 flex-col gap-3">
         <TabsList className="w-fit">
           <TabsTrigger value="terminal">{t("Terminal")}</TabsTrigger>
@@ -716,6 +828,8 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
           </div>
         </TabsContent>
       </Tabs>
+
+      </div>
 
       {/* file preview */}
       <Dialog open={preview !== null} onOpenChange={(o) => !o && setPreview(null)}>

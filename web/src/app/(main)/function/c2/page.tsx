@@ -15,7 +15,6 @@ import {
   ChevronUpIcon,
   CopyIcon,
   CrosshairIcon,
-  InfoIcon,
   ListIcon,
   MonitorSmartphoneIcon,
   PlayIcon,
@@ -50,8 +49,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { api, sseUrl } from "@/lib/api";
 import type { C2Event, C2Listener, C2Session } from "@/lib/types";
@@ -144,13 +141,6 @@ export default function C2Page() {
   const [genHost, setGenHost] = React.useState("");
   const [genCmd, setGenCmd] = React.useState("");
   const [genBusy, setGenBusy] = React.useState(false);
-
-  // session detail (note / sleep)
-  const [detailFor, setDetailFor] = React.useState<C2Session | null>(null);
-  const [noteDraft, setNoteDraft] = React.useState("");
-  const [noteSaving, setNoteSaving] = React.useState(false);
-  const [sleepDraft, setSleepDraft] = React.useState("5");
-  const [jitterDraft, setJitterDraft] = React.useState("0");
 
   const [eventsOpen, setEventsOpen] = React.useState(false);
   const seenIds = React.useRef<Set<string>>(new Set());
@@ -247,43 +237,6 @@ export default function C2Page() {
   const closeTab = (id: string) => {
     setOpenTabs((cur) => cur.filter((x) => x !== id));
     setActiveTab((cur) => (cur === id ? "" : cur));
-  };
-
-  const openDetail = (s: C2Session) => {
-    setDetailFor(s);
-    setNoteDraft(s.note ?? "");
-    setSleepDraft(String(s.sleepSeconds || 5));
-    setJitterDraft(String(s.jitterPercent || 0));
-  };
-
-  const saveNote = () => {
-    if (!detailFor) return;
-    setNoteSaving(true);
-    api
-      .c2SessionNote(detailFor.id, noteDraft.trim())
-      .then(() => {
-        toast.success(t("Note saved"));
-        refresh();
-      })
-      .catch((e) => toast.error(t("Save failed: {error}", { error: (e as Error).message })))
-      .finally(() => setNoteSaving(false));
-  };
-
-  const saveSleep = () => {
-    if (!detailFor) return;
-    const sleep = Number.parseInt(sleepDraft, 10);
-    const jitter = Number.parseInt(jitterDraft, 10);
-    if (!Number.isFinite(sleep) || sleep < 1 || !Number.isFinite(jitter) || jitter < 0 || jitter > 100) {
-      toast.error(t("Sleep must be ≥1s and jitter 0-100"));
-      return;
-    }
-    api
-      .c2SessionSleep(detailFor.id, sleep, jitter)
-      .then(() => {
-        toast.success(t("Sleep updated — effective on the next check-in"));
-        refresh();
-      })
-      .catch((e) => toast.error(t("Update failed: {error}", { error: (e as Error).message })));
   };
 
   const killSession = (s: C2Session) => {
@@ -418,17 +371,6 @@ export default function C2Page() {
           </div>
         </div>
         <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
-          <button
-            type="button"
-            className="text-muted-foreground hover:text-foreground"
-            title={t("Details")}
-            onClick={(ev) => {
-              ev.stopPropagation();
-              openDetail(s);
-            }}
-          >
-            <InfoIcon className="size-3.5" />
-          </button>
           {s.status === "active" && (
             <button
               type="button"
@@ -909,104 +851,6 @@ export default function C2Page() {
         </DialogContent>
       </Dialog>
 
-      {/* ---- session detail sheet ---- */}
-      <Sheet open={detailFor !== null} onOpenChange={(o) => !o && setDetailFor(null)}>
-        <SheetContent side="right" className="flex w-full flex-col gap-0 overflow-y-auto p-0 sm:max-w-md">
-          {detailFor && (
-            <>
-              <SheetHeader className="border-b p-4">
-                <SheetTitle className="flex items-center gap-2 truncate font-mono text-sm">
-                  <InfoIcon className="size-4 shrink-0" />
-                  {detailFor.username}@{detailFor.hostname}
-                </SheetTitle>
-                <span className="text-muted-foreground flex items-center gap-2 font-mono text-xs">
-                  {statusBadge(detailFor.status)} {detailFor.id}
-                </span>
-              </SheetHeader>
-              <div className="flex flex-col gap-4 p-4">
-                <div className="grid grid-cols-2 gap-x-4 gap-y-2 font-mono text-xs">
-                  <div>
-                    <div className="text-muted-foreground">{t("Listener")}</div>
-                    <div className="truncate">{detailFor.listenerId}</div>
-                  </div>
-                  <div>
-                    <div className="text-muted-foreground">{t("Implant UUID")}</div>
-                    <div className="truncate">{detailFor.implantUuid}</div>
-                  </div>
-                  <div>
-                    <div className="text-muted-foreground">{t("OS / Arch")}</div>
-                    <div>
-                      {detailFor.os}/{detailFor.arch}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-muted-foreground">PID</div>
-                    <div>{detailFor.pid || "—"}</div>
-                  </div>
-                  <div>
-                    <div className="text-muted-foreground">{t("Internal IP")}</div>
-                    <div>{detailFor.internalIp || "—"}</div>
-                  </div>
-                  <div>
-                    <div className="text-muted-foreground">{t("External IP")}</div>
-                    <div>{detailFor.externalIp || "—"}</div>
-                  </div>
-                  <div>
-                    <div className="text-muted-foreground">{t("First Seen")}</div>
-                    <div>{fmtTime(detailFor.firstSeenAt)}</div>
-                  </div>
-                  <div>
-                    <div className="text-muted-foreground">{t("Last Check-in")}</div>
-                    <div>{fmtTime(detailFor.lastCheckIn)}</div>
-                  </div>
-                  <div className="col-span-2">
-                    <div className="text-muted-foreground">{t("User Agent")}</div>
-                    <div className="truncate">{detailFor.userAgent || "—"}</div>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label className="text-xs">{t("Main business note")}</Label>
-                  <Textarea
-                    value={noteDraft}
-                    onChange={(e) => setNoteDraft(e.target.value)}
-                    placeholder={t("What this target mainly runs — e.g. order API, admin panel, CI runner")}
-                    className="min-h-20 text-xs"
-                  />
-                  <div className="flex justify-end">
-                    <Button size="sm" variant="outline" onClick={saveNote} disabled={noteSaving}>
-                      {noteSaving ? t("Saving…") : t("Save note")}
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label className="text-xs">{t("Beacon interval (HTTP sessions)")}</Label>
-                  <div className="flex items-end gap-2">
-                    <div className="flex-1">
-                      <Label className="text-muted-foreground text-[11px]">{t("Sleep (s)")}</Label>
-                      <Input type="number" min={1} value={sleepDraft} onChange={(e) => setSleepDraft(e.target.value)} />
-                    </div>
-                    <div className="flex-1">
-                      <Label className="text-muted-foreground text-[11px]">{t("Jitter (%)")}</Label>
-                      <Input
-                        type="number"
-                        min={0}
-                        max={100}
-                        value={jitterDraft}
-                        onChange={(e) => setJitterDraft(e.target.value)}
-                      />
-                    </div>
-                    <Button size="sm" variant="outline" onClick={saveSleep}>
-                      {t("Apply")}
-                    </Button>
-                  </div>
-                </div>
-              </div>
-            </>
-          )}
-        </SheetContent>
-      </Sheet>
     </div>
   );
 }
