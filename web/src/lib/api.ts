@@ -628,6 +628,11 @@ export const api = {
   c2SessionKill: (id: string) => post<{ ok: boolean }>(`/c2/sessions/${encodeURIComponent(id)}/kill`),
   c2SessionDelete: (id: string) => del<{ ok: boolean }>(`/c2/sessions/${encodeURIComponent(id)}`),
   c2SessionsPrune: () => post<{ removed: number }>("/c2/sessions/prune"),
+  c2TunnelStart: (id: string) =>
+    post<{ socks_addr: string; token: string; bootstrap: string }>(
+      `/c2/sessions/${encodeURIComponent(id)}/tunnel/start`,
+    ),
+  c2TunnelStop: (id: string) => post<{ ok: boolean }>(`/c2/sessions/${encodeURIComponent(id)}/tunnel/stop`),
 
   // ---- assets ----
   // Server-side paginated: pass limit/offset, get back the page + full match total.

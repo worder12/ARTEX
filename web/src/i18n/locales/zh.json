@@ -2735,5 +2735,10 @@
   "Kill failed: {error}": "结束失败:{error}",
   "OS": "系统",
   "Beacon interval": "心跳间隔",
-  "Refreshed at {time}": "已刷新 · {time}"
+  "Refreshed at {time}": "已刷新 · {time}",
+  "Intranet proxy": "内网代理",
+  "Intranet proxy started: {addr} (client bootstrap sent — ready ~10s)": "内网代理已启动:{addr}(引导命令已下发,约 10 秒就绪)",
+  "Tunnel failed: {error}": "隧道失败:{error}",
+  "Intranet proxy stopped": "内网代理已停止",
+  "Proxy {addr}": "代理 {addr}"
 }

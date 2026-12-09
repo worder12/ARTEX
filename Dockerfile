@@ -43,6 +43,14 @@ RUN ARTEX_SKIP_FRONTEND=1 \
     ARTEX_BUILD_VERSION="${ARTEX_VERSION}" \
     bash ./build.sh --target "${TARGETOS:-linux}/${TARGETARCH:-amd64}"
 
+# C2 intranet-tunnel client: static, cross-compiled for every platform the
+# console can be asked to serve (fetched by targets through the token-gated
+# /api/c2/tunnel/client endpoint).
+RUN mkdir -p /out/tunnel \
+    && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/tunnel/artex-tunnel-linux-amd64 ./cmd/artex-tunnel \
+    && CGO_ENABLED=0 GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o /out/tunnel/artex-tunnel-linux-arm64 ./cmd/artex-tunnel \
+    && CGO_ENABLED=0 GOOS=windows go build -trimpath -ldflags "-s -w" -o /out/tunnel/artex-tunnel-windows-amd64.exe ./cmd/artex-tunnel
+
 # ------------------------------------------------------- third-party tools ---
 # Web-recon toolbox (drost-community take 1, #100): pinned release binaries, staged
 # on the build platform and copied into /usr/local/bin of the runtime image so hunt
@@ -196,6 +204,7 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright
 WORKDIR /app
 # Binary compiled from source in the build stage above.
 COPY --from=build /out/artex /app/artex
+COPY --from=build /out/tunnel /app/tunnel
 # Daemon startup script: relaunches the process after a crash and forwards SIGTERM
 # to artex — docker stop only signals PID 1; without forwarding, artex never receives it,
 # cannot shut down gracefully, and is hard-killed by SIGKILL after 10 seconds.

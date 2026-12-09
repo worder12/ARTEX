@@ -263,6 +263,7 @@ type Manager struct {
 	interceptor *intercept.Interceptor // user-configured tool-call interception rules
 	c2mgr       *c2.Manager            // built-in C2 framework (phase-1 tcp_reverse)
 	c2watchdog  *c2.SessionWatchdog    // reaps stale C2 sessions; stopped in Close
+	c2tunnels   *c2.TunnelManager      // per-session intranet SOCKS tunnels
 
 	// Capture-proxy rewrite rules: rewriteMu serializes reloads, rewriteSet is
 	// the snapshot last compiled, rewriteErrors outlives the reloads.
@@ -439,6 +440,9 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	m.c2mgr.RestoreRunningListeners()
 	m.c2watchdog = c2.NewSessionWatchdog(m.c2mgr)
 	go m.c2watchdog.Run(context.Background())
+	// intranet tunnels: SOCKS window 1080-1089 (compose maps host loopback),
+	// baked client binaries under /app/tunnel (empty in dev = downloads off)
+	m.c2tunnels = c2.NewTunnelManager(os.Getenv("ARTEX_TUNNEL_BIN_DIR"), c2.StdLogger())
 	// Behind any proxy in the path (the recording proxy, the global egress proxy,
 	// or a custom tool's own proxy) the proxy chooses the address, so a target
 	// approval is name-only.
@@ -937,6 +941,9 @@ func (m *Manager) Close() error {
 
 // C2 returns the built-in C2 manager (nil when the server runs without PG).
 func (m *Manager) C2() *c2.Manager { return m.c2mgr }
+
+// Tunnels returns the C2 intranet-tunnel manager.
+func (m *Manager) Tunnels() *c2.TunnelManager { return m.c2tunnels }
 
 // isTerminalStatus reports whether a task status is terminal (done/failed/timeout).
 // Package-local shim over db.IsTerminal so all server files share one definition.

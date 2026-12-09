@@ -12,6 +12,7 @@
 import * as React from "react";
 import {
   ArrowLeftIcon,
+  GlobeIcon,
   ChevronRightIcon,
   DownloadIcon,
   EyeIcon,
@@ -99,6 +100,36 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
   const historyRef = React.useRef<string[]>([]);
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const histKey = `artex.c2.hist.${session.id}`;
+
+  // ---- intranet tunnel ----
+  const [tunnelAddr, setTunnelAddr] = React.useState<string | null>(null);
+  const [tunnelBusy, setTunnelBusy] = React.useState(false);
+
+  const startTunnel = () => {
+    if (tunnelBusy) return;
+    setTunnelBusy(true);
+    api
+      .c2TunnelStart(session.id)
+      .then((r) => {
+        setTunnelAddr(r.socks_addr);
+        toast.success(t("Intranet proxy started: {addr} (client bootstrap sent — ready ~10s)", { addr: `socks5://${r.socks_addr}` }));
+      })
+      .catch((e) => toast.error(t("Tunnel failed: {error}", { error: (e as Error).message })))
+      .finally(() => setTunnelBusy(false));
+  };
+
+  const stopTunnel = () => {
+    if (tunnelBusy) return;
+    setTunnelBusy(true);
+    api
+      .c2TunnelStop(session.id)
+      .then(() => {
+        setTunnelAddr(null);
+        toast.success(t("Intranet proxy stopped"));
+      })
+      .catch((e) => toast.error(t("Stop failed: {error}", { error: (e as Error).message })))
+      .finally(() => setTunnelBusy(false));
+  };
 
   // ---- session info panel (left of the terminal) ----
   const [noteDraft, setNoteDraft] = React.useState(session.note ?? "");
@@ -461,6 +492,17 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
         )}
         <span className="text-muted-foreground font-mono text-[11px]">PID {session.pid || "—"}</span>
         <span className="text-muted-foreground font-mono text-[11px]">{fmtTime(session.lastCheckIn)}</span>
+        <Button
+          variant={tunnelAddr ? "default" : "outline"}
+          size="sm"
+          className="ml-auto h-7 gap-1.5 px-2 text-[11px]"
+          disabled={tunnelBusy || session.status !== "active"}
+          onClick={tunnelAddr ? stopTunnel : startTunnel}
+          title={tunnelAddr ? `socks5://${tunnelAddr}` : undefined}
+        >
+          <GlobeIcon className="size-3" />
+          {tunnelBusy ? t("Starting…") : tunnelAddr ? t("Proxy {addr}", { addr: `socks5://${tunnelAddr}` }) : t("Intranet proxy")}
+        </Button>
       </div>
 
       <Tabs defaultValue="terminal" className="flex h-full min-h-0 flex-1 flex-col gap-2 overflow-hidden px-3 pb-3">
