@@ -376,6 +376,18 @@ export default function C2Page() {
         <MonitorSmartphoneIcon
           className={cn("size-3.5 shrink-0", s.status === "active" ? "text-emerald-500" : "text-muted-foreground")}
         />
+        {s.displayId ? (
+          <span
+            className={cn(
+              "shrink-0 rounded px-1 font-mono text-[10px] tabular-nums",
+              s.status === "active"
+                ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                : "bg-muted text-muted-foreground",
+            )}
+          >
+            #{s.displayId}
+          </span>
+        ) : null}
         <div className="min-w-0 flex-1">
           <div className="truncate font-mono text-xs">
             {s.username}@{s.hostname}
@@ -554,6 +566,7 @@ export default function C2Page() {
                             s.status === "active" ? "bg-emerald-500" : "bg-red-500",
                           )}
                         />
+                        {s.displayId ? <span className="tabular-nums">#{s.displayId}</span> : null}
                         {s.username}@{s.hostname}
                         <span
                           className="hover:bg-accent rounded p-0.5 hover:text-foreground"

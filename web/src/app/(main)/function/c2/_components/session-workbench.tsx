@@ -1,19 +1,21 @@
 "use client";
 
-// Session workbench (VShell-style): one live C2 session, three inner tabs.
+// Session workbench (VShell-style): one live C2 session, five inner tabs.
 //   terminal  — continuous command/output stream (green prompt), ↑/↓ history
 //               persisted per session, Ctrl+L clears the view
 //   files     — remote browser: breadcrumb + back, list/download/upload/
 //               delete/rename/mkdir, inline text preview (≤64 KiB)
 //   processes — searchable sortable ps table with a double-confirmed kill
+//   proxy     — per-session public SOCKS5: pick a port in 1080-1089, start/
+//               stop, RFC1929 credentials with copy buttons for Proxifier
 // File and process actions are synchronous task round-trips (one beacon
 // cycle each, ~5s default sleep) and show a pending state while waiting.
 
 import * as React from "react";
 import {
   ArrowLeftIcon,
-  GlobeIcon,
   ChevronRightIcon,
+  CopyIcon,
   DownloadIcon,
   EyeIcon,
   FileIcon,
@@ -50,7 +52,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 import { api } from "@/lib/api";
-import type { C2DirEntry, C2ProcessRow, C2Session, C2Task } from "@/lib/types";
+import type { C2DirEntry, C2ProcessRow, C2Session, C2Task, C2TunnelInfo } from "@/lib/types";
 import { intlLocale, t } from "@/i18n";
 
 const PREVIEW_MAX = 64 * 1024;
@@ -101,18 +103,44 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const histKey = `artex.c2.hist.${session.id}`;
 
-  // ---- intranet tunnel ----
-  const [tunnelAddr, setTunnelAddr] = React.useState<string | null>(null);
+  // ---- intranet tunnel (内网代理 tab) ----
+  const [tunnel, setTunnel] = React.useState<C2TunnelInfo | null>(null);
   const [tunnelBusy, setTunnelBusy] = React.useState(false);
+  const [portDraft, setPortDraft] = React.useState("0");
+
+  // tunnels live server-side and outlive page reloads — poll the status
+  React.useEffect(() => {
+    let stopped = false;
+    const poll = () =>
+      api
+        .c2TunnelStatus(session.id)
+        .then((r) => {
+          if (!stopped) setTunnel(r);
+        })
+        .catch(() => undefined);
+    poll();
+    const timer = window.setInterval(poll, 5000);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [session.id]);
+
+  const portSel = Number.parseInt(portDraft, 10) || 0;
+  const portChange = !!tunnel && portSel !== 0 && portSel !== tunnel.port;
 
   const startTunnel = () => {
     if (tunnelBusy) return;
     setTunnelBusy(true);
     api
-      .c2TunnelStart(session.id)
+      .c2TunnelStart(session.id, portSel)
       .then((r) => {
-        setTunnelAddr(r.socks_addr);
-        toast.success(t("Intranet proxy started: {addr} (client bootstrap sent — ready ~10s)", { addr: `socks5://${r.socks_addr}` }));
+        setTunnel(r);
+        toast.success(
+          portChange
+            ? t("Proxy moved to {addr} — client reattaches in ~10s", { addr: `socks5://${r.socks_addr}` })
+            : t("Intranet proxy started: {addr} (client bootstrap sent — ready ~10s)", { addr: `socks5://${r.socks_addr}` }),
+        );
       })
       .catch((e) => toast.error(t("Tunnel failed: {error}", { error: (e as Error).message })))
       .finally(() => setTunnelBusy(false));
@@ -124,11 +152,18 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
     api
       .c2TunnelStop(session.id)
       .then(() => {
-        setTunnelAddr(null);
+        setTunnel(null);
         toast.success(t("Intranet proxy stopped"));
       })
       .catch((e) => toast.error(t("Stop failed: {error}", { error: (e as Error).message })))
       .finally(() => setTunnelBusy(false));
+  };
+
+  const copyText = (label: string, value: string) => {
+    navigator.clipboard.writeText(value).then(
+      () => toast.success(t("Copied: {text}", { text: label })),
+      () => toast.error(t("Copy failed")),
+    );
   };
 
   // ---- session info panel (left of the terminal) ----
@@ -479,6 +514,7 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-b px-3 py-2">
         <span className="flex items-center gap-1.5 font-mono text-sm font-medium">
           <span className={cn("size-1.5 rounded-full", session.status === "active" ? "bg-emerald-500" : "bg-red-500")} />
+          {session.displayId ? <span className="text-muted-foreground">#{session.displayId}</span> : null}
           {session.username}@{session.hostname}
         </span>
         {statusBadge(session.status)}
@@ -492,17 +528,11 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
         )}
         <span className="text-muted-foreground font-mono text-[11px]">PID {session.pid || "—"}</span>
         <span className="text-muted-foreground font-mono text-[11px]">{fmtTime(session.lastCheckIn)}</span>
-        <Button
-          variant={tunnelAddr ? "default" : "outline"}
-          size="sm"
-          className="ml-auto h-7 gap-1.5 px-2 text-[11px]"
-          disabled={tunnelBusy || session.status !== "active"}
-          onClick={tunnelAddr ? stopTunnel : startTunnel}
-          title={tunnelAddr ? `socks5://${tunnelAddr}` : undefined}
-        >
-          <GlobeIcon className="size-3" />
-          {tunnelBusy ? t("Starting…") : tunnelAddr ? t("Proxy {addr}", { addr: `socks5://${tunnelAddr}` }) : t("Intranet proxy")}
-        </Button>
+        {tunnel && (
+          <span className="ml-auto font-mono text-[11px] text-emerald-600" title={t("Intranet proxy is live — see the proxy tab")}>
+            socks5://{tunnel.socks_addr}
+          </span>
+        )}
       </div>
 
       <Tabs defaultValue="terminal" className="flex h-full min-h-0 flex-1 flex-col gap-2 overflow-hidden px-3 pb-3">
@@ -515,6 +545,7 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
           <TabsTrigger value="processes" onClick={() => procs === null && !prBusy && loadProcs()}>
             {t("Processes")}
           </TabsTrigger>
+          <TabsTrigger value="proxy">{t("Intranet proxy")}</TabsTrigger>
         </TabsList>
 
         {/* ---- detail: VShell-style field table ---- */}
@@ -523,6 +554,7 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
             <tbody>
               {[
                 [t("Status"), null],
+                [t("Session ID"), session.displayId ? `#${session.displayId}` : "—"],
                 [t("Host"), session.hostname],
                 [t("User"), session.username + (session.isAdmin ? " (admin)" : "")],
                 [t("Address"), session.externalIp || "—"],
@@ -535,13 +567,15 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
                 [t("Implant UUID"), session.implantUuid],
                 [t("Listener"), session.listenerId],
                 [t("User Agent"), session.userAgent || "—"],
-              ].map(([label, value], i) => (
-                <tr key={i} className="border-b last:border-0">
+              ].map(([label, value]) => (
+                <tr key={String(label)} className="border-b last:border-0">
                   <td className="text-muted-foreground w-40 py-2 pr-4 align-top whitespace-nowrap">{label}</td>
                   <td className="py-2 font-mono">
-                    {i === 0 ? (
+                    {label === t("Status") ? (
                       statusBadge(session.status)
-                    ) : i === 1 ? (
+                    ) : label === t("Session ID") ? (
+                      <span className="font-medium text-sky-600 dark:text-sky-400">{value}</span>
+                    ) : label === t("Host") ? (
                       <span className="font-medium text-sky-600 dark:text-sky-400">{value}</span>
                     ) : (
                       <span className="break-all">{value}</span>
@@ -879,6 +913,113 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
                 ))}
               </TableBody>
             </Table>
+          </div>
+        </TabsContent>
+
+        {/* ---- intranet proxy: public SOCKS5 per session (port + creds) ---- */}
+        <TabsContent value="proxy" className="mt-0 min-h-0 flex-1 overflow-y-auto p-4">
+          <div className="max-w-3xl space-y-4">
+            <div className="flex flex-wrap items-end gap-2">
+              <div className="w-48 space-y-1">
+                <Label className="text-muted-foreground text-[11px]">{t("SOCKS5 port (1080-1089)")}</Label>
+                <select
+                  value={portDraft}
+                  onChange={(e) => setPortDraft(e.target.value)}
+                  disabled={tunnelBusy}
+                  className="border-input bg-background h-8 w-full rounded-md border px-2 font-mono text-xs disabled:opacity-50"
+                >
+                  <option value="0">{t("Auto (first free port)")}</option>
+                  {Array.from({ length: 10 }, (_, i) => 1080 + i).map((p) => (
+                    <option key={p} value={String(p)}>
+                      {p}
+                      {tunnel && tunnel.port === p ? ` (${t("current")})` : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {!tunnel ? (
+                <Button size="sm" className="h-8" onClick={startTunnel} disabled={tunnelBusy || session.status !== "active"}>
+                  {tunnelBusy ? t("Starting…") : t("Start proxy")}
+                </Button>
+              ) : (
+                <div className="flex gap-2">
+                  {portChange && (
+                    <Button size="sm" className="h-8" onClick={startTunnel} disabled={tunnelBusy}>
+                      {tunnelBusy ? t("Starting…") : t("Switch to {port}", { port: portSel })}
+                    </Button>
+                  )}
+                  <Button size="sm" variant="destructive" className="h-8" onClick={stopTunnel} disabled={tunnelBusy}>
+                    {t("Stop proxy")}
+                  </Button>
+                </div>
+              )}
+              {tunnel && (
+                <span
+                  className={cn(
+                    "flex items-center gap-1.5 pb-1.5 text-xs",
+                    tunnel.attached ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400",
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "size-1.5 rounded-full",
+                      tunnel.attached ? "bg-emerald-500" : "animate-pulse bg-amber-500",
+                    )}
+                  />
+                  {tunnel.attached ? t("Target client connected") : t("Waiting for target client…")}
+                </span>
+              )}
+            </div>
+
+            {tunnel ? (
+              <>
+                <div className="divide-y rounded-md border">
+                  {[
+                    { label: t("SOCKS5 address"), value: tunnel.socks_addr, copy: true },
+                    { label: t("Username"), value: tunnel.username, copy: true },
+                    { label: t("Password"), value: tunnel.password, copy: true },
+                    { label: t("Status"), value: tunnel.attached ? t("Target client connected") : t("Waiting for target client…"), copy: false },
+                  ].map((row) => (
+                    <div key={row.label} className="flex items-center gap-3 px-3 py-2">
+                      <span className="text-muted-foreground w-36 shrink-0 text-xs">{row.label}</span>
+                      <span className="min-w-0 flex-1 truncate font-mono text-xs" title={row.value}>
+                        {row.value}
+                      </span>
+                      {row.copy && (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="size-7 shrink-0"
+                          title={t("Copy")}
+                          onClick={() => copyText(row.value, row.value)}
+                        >
+                          <CopyIcon className="size-3.5" />
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <div className="bg-muted/40 rounded-md border p-3 text-xs leading-relaxed">
+                  <p className="mb-1.5 font-medium">{t("Proxifier setup")}</p>
+                  <ol className="text-muted-foreground list-decimal space-y-1 pl-4">
+                    <li>{t("Proxifier → Profile → Proxy Servers → Add")}</li>
+                    <li>
+                      {t("Address {addr}, protocol SOCKS5, enable Authentication and paste the username/password above", {
+                        addr: tunnel.socks_addr,
+                      })}
+                    </li>
+                    <li>{t("Add a Proxification Rule pointing the programs that need intranet access at this proxy")}</li>
+                    <li>{t("Proxy several targets at once: one session per port (1080-1089), one Proxy Server entry each")}</li>
+                  </ol>
+                </div>
+              </>
+            ) : (
+              <p className="text-muted-foreground text-xs leading-relaxed">
+                {t(
+                  "Start the proxy to expose this target's intranet through a public SOCKS5 port. The bootstrap is sent as a task — the client connects back over WebSocket (CDN-fronted) and the port becomes usable ~10s later.",
+                )}
+              </p>
+            )}
           </div>
         </TabsContent>
       </Tabs>

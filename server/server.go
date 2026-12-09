@@ -851,6 +851,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/c2/events", s.c2ListEvents)
 	mux.HandleFunc("GET /api/c2/events/stream", s.c2StreamEvents)
 	mux.HandleFunc("POST /api/c2/sessions/{id}/tunnel/start", s.c2TunnelStart)
+	mux.HandleFunc("GET /api/c2/sessions/{id}/tunnel/status", s.c2TunnelStatus)
 	mux.HandleFunc("POST /api/c2/sessions/{id}/tunnel/stop", s.c2TunnelStop)
 	mux.HandleFunc("GET /api/c2/tunnel/ws", s.c2TunnelWS)
 	mux.HandleFunc("GET /api/c2/tunnel/client", s.c2TunnelClient)

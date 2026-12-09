@@ -440,9 +440,10 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	m.c2mgr.RestoreRunningListeners()
 	m.c2watchdog = c2.NewSessionWatchdog(m.c2mgr)
 	go m.c2watchdog.Run(context.Background())
-	// intranet tunnels: SOCKS window 1080-1089 (compose maps host loopback),
-	// baked client binaries under /app/tunnel (empty in dev = downloads off)
-	m.c2tunnels = c2.NewTunnelManager(os.Getenv("ARTEX_TUNNEL_BIN_DIR"), c2.StdLogger())
+	// intranet tunnels: SOCKS window 1080-1089, baked client binaries under
+	// /app/tunnel (empty in dev = downloads off); ARTEX_TUNNEL_BIND=0.0.0.0
+	// publishes the window publicly (SOCKS username/password protects it).
+	m.c2tunnels = c2.NewTunnelManager(os.Getenv("ARTEX_TUNNEL_BIN_DIR"), os.Getenv("ARTEX_TUNNEL_BIND"), c2.StdLogger())
 	// Behind any proxy in the path (the recording proxy, the global egress proxy,
 	// or a custom tool's own proxy) the proxy chooses the address, so a target
 	// approval is name-only.

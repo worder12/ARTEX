@@ -12,6 +12,7 @@ package c2
 
 import (
 	"bufio"
+	"crypto/subtle"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -39,8 +40,13 @@ type TunnelManager struct {
 	mu        sync.Mutex
 	instances map[string]*TunnelInstance // sessionID → instance
 	binDir    string                     // baked artex-tunnel binaries
+	bindHost  string                     // SOCKS bind host ("127.0.0.1" or "0.0.0.0" for public+auth)
 	logger    Logger
 }
+
+// SocksAuthUsername is the fixed SOCKS5 username; the per-tunnel token is the
+// password (RFC 1929) — required once the listener is published publicly.
+const SocksAuthUsername = "artex"
 
 // TunnelInstance is one live session tunnel.
 type TunnelInstance struct {
@@ -58,13 +64,17 @@ type TunnelInstance struct {
 
 // NewTunnelManager creates the manager; binDir holds the cross-compiled
 // artex-tunnel binaries (empty = downloads disabled).
-func NewTunnelManager(binDir string, logger Logger) *TunnelManager {
+func NewTunnelManager(binDir, bindHost string, logger Logger) *TunnelManager {
 	if logger == nil {
 		logger = nopLogger{}
+	}
+	if bindHost = strings.TrimSpace(bindHost); bindHost == "" {
+		bindHost = "127.0.0.1"
 	}
 	return &TunnelManager{
 		instances: make(map[string]*TunnelInstance),
 		binDir:    strings.TrimSpace(binDir),
+		bindHost:  bindHost,
 		logger:    logger,
 	}
 }
@@ -80,9 +90,10 @@ func (m *TunnelManager) Instance(sessionID string) *TunnelInstance {
 	return inst
 }
 
-// StartTunnel opens the SOCKS5 listener for a session (idempotent: an existing
-// live instance is returned).
-func (m *TunnelManager) StartTunnel(sessionID string) (*TunnelInstance, error) {
+// StartTunnel opens the SOCKS5 listener for a session. port 0 auto-picks the
+// first free port in the window; an explicit port must be inside it and free
+// (409-style conflict otherwise). Idempotent for a live instance.
+func (m *TunnelManager) StartTunnel(sessionID string, port int) (*TunnelInstance, error) {
 	if inst := m.Instance(sessionID); inst != nil {
 		return inst, nil
 	}
@@ -91,33 +102,59 @@ func (m *TunnelManager) StartTunnel(sessionID string) (*TunnelInstance, error) {
 	if inst := m.instances[sessionID]; inst != nil && !inst.closed.Load() {
 		return inst, nil
 	}
-	// pick a free port in the window (skip ports already used by instances)
+	// port bookkeeping: explicit choice validated, 0 = first free in window
 	used := map[int]bool{}
 	for _, inst := range m.instances {
 		used[inst.SocksPort] = true
+	}
+	if port != 0 {
+		if port < TunnelPortRange[0] || port > TunnelPortRange[1] {
+			return nil, fmt.Errorf("port must be inside %d-%d", TunnelPortRange[0], TunnelPortRange[1])
+		}
+		if used[port] {
+			return nil, fmt.Errorf("port %d already serves another session", port)
+		}
+	}
+	tryPort := func(p int) (*TunnelInstance, error) {
+		ln, err := net.Listen("tcp", fmt.Sprintf("%s:%d", m.bindHost, p))
+		if err != nil {
+			if port != 0 {
+				return nil, fmt.Errorf("port %d not available: %w", port, err)
+			}
+			return nil, nil // try next
+		}
+		inst := &TunnelInstance{
+			SessionID: sessionID,
+			Token:     GenerateToken32(),
+			SocksPort: p,
+			socksLn:   ln,
+			attached:  make(chan struct{}),
+			createdAt: time.Now(),
+		}
+		m.instances[sessionID] = inst
+		go inst.socksAcceptLoop()
+		m.logger.Infof("[tunnel] session %s socks5 on %s:%d (auth: %s/<token>, waiting for client)", sessionID, m.bindHost, p, SocksAuthUsername)
+		return inst, nil
+	}
+	if port != 0 {
+		return tryPort(port)
 	}
 	for p := TunnelPortRange[0]; p <= TunnelPortRange[1]; p++ {
 		if used[p] {
 			continue
 		}
-		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p))
-		if err == nil {
-			inst := &TunnelInstance{
-				SessionID: sessionID,
-				Token:     GenerateToken32(),
-				SocksPort: p,
-				socksLn:   ln,
-				attached:  make(chan struct{}),
-				createdAt: time.Now(),
-			}
-			m.instances[sessionID] = inst
-			go inst.socksAcceptLoop()
-			m.logger.Infof("[tunnel] session %s socks5 on 127.0.0.1:%d (waiting for client)", sessionID, p)
-			return inst, nil
+		if inst, err := tryPort(p); inst != nil || err != nil {
+			return inst, err
 		}
 	}
-	return nil, errors.New("no free tunnel port in 1080-1089")
+	return nil, fmt.Errorf("no free tunnel port in %d-%d", TunnelPortRange[0], TunnelPortRange[1])
 }
+
+// BindHost reports the SOCKS bind host.
+func (m *TunnelManager) BindHost() string { return m.bindHost }
+
+// Attached reports whether the target-side client is currently connected.
+func (inst *TunnelInstance) Attached() bool { return inst.currentSmux() != nil }
 
 // StopTunnel tears the session's tunnel down; the client sees the smux/WS
 // close and exits.
@@ -233,7 +270,7 @@ func (m *TunnelManager) ClientBinary(goos, goarch string) (string, []byte, error
 }
 
 // ---------------------------------------------------------------------------
-// SOCKS5 front (no-auth, CONNECT only)
+// SOCKS5 front (RFC1929 username/password auth, CONNECT only)
 // ---------------------------------------------------------------------------
 
 func (inst *TunnelInstance) socksAcceptLoop() {
@@ -250,7 +287,7 @@ func (inst *TunnelInstance) handleSocks(conn net.Conn) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 
-	// greeting: VER NMETHODS METHODS → accept no-auth
+	// greeting: VER NMETHODS METHODS → insist on username/password (0x02)
 	head := make([]byte, 2)
 	if _, err := io.ReadFull(conn, head); err != nil || head[0] != 5 {
 		return
@@ -259,7 +296,43 @@ func (inst *TunnelInstance) handleSocks(conn net.Conn) {
 	if _, err := io.ReadFull(conn, methods); err != nil {
 		return
 	}
-	if _, err := conn.Write([]byte{5, 0}); err != nil {
+	supportsAuth := false
+	for _, mm := range methods {
+		if mm == 0x02 {
+			supportsAuth = true
+			break
+		}
+	}
+	if !supportsAuth {
+		_, _ = conn.Write([]byte{5, 0xFF}) // no acceptable methods
+		return
+	}
+	if _, err := conn.Write([]byte{5, 0x02}); err != nil {
+		return
+	}
+	// RFC 1929: VER ULEN UNAME PLEN PASSWD — verify against the tunnel token
+	var ah [2]byte
+	if _, err := io.ReadFull(conn, ah[:]); err != nil || ah[0] != 1 {
+		return
+	}
+	ub := make([]byte, ah[1])
+	if _, err := io.ReadFull(conn, ub); err != nil {
+		return
+	}
+	var pl [1]byte
+	if _, err := io.ReadFull(conn, pl[:]); err != nil {
+		return
+	}
+	pb := make([]byte, pl[0])
+	if _, err := io.ReadFull(conn, pb); err != nil {
+		return
+	}
+	if subtle.ConstantTimeCompare(ub, []byte(SocksAuthUsername)) != 1 ||
+		subtle.ConstantTimeCompare(pb, []byte(inst.Token)) != 1 {
+		_, _ = conn.Write([]byte{1, 0x01}) // auth failure
+		return
+	}
+	if _, err := conn.Write([]byte{1, 0x00}); err != nil {
 		return
 	}
 
@@ -297,11 +370,11 @@ func (inst *TunnelInstance) handleSocks(conn net.Conn) {
 		writeSocksReply(conn, 0x08)
 		return
 	}
-	var pb [2]byte
-	if _, err := io.ReadFull(conn, pb[:]); err != nil {
+	var pp [2]byte
+	if _, err := io.ReadFull(conn, pp[:]); err != nil {
 		return
 	}
-	port := binary.BigEndian.Uint16(pb[:])
+	port := binary.BigEndian.Uint16(pp[:])
 
 	// wait for the tunnel client (up to 30s; it reconnects on drops)
 	sess := inst.currentSmux()

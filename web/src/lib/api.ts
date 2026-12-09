@@ -114,6 +114,7 @@ import type {
   C2ProcessRow,
   C2Session,
   C2Task,
+  C2TunnelInfo,
   WorkspaceFile,
   WorkspaceListing,
 } from "@/lib/types";
@@ -628,10 +629,13 @@ export const api = {
   c2SessionKill: (id: string) => post<{ ok: boolean }>(`/c2/sessions/${encodeURIComponent(id)}/kill`),
   c2SessionDelete: (id: string) => del<{ ok: boolean }>(`/c2/sessions/${encodeURIComponent(id)}`),
   c2SessionsPrune: () => post<{ removed: number }>("/c2/sessions/prune"),
-  c2TunnelStart: (id: string) =>
-    post<{ socks_addr: string; token: string; bootstrap: string }>(
-      `/c2/sessions/${encodeURIComponent(id)}/tunnel/start`,
-    ),
+  c2TunnelStart: (id: string, port = 0) =>
+    post<C2TunnelInfo>(`/c2/sessions/${encodeURIComponent(id)}/tunnel/start`, { port }),
+  c2TunnelStatus: (id: string) =>
+    get<C2TunnelInfo>(`/c2/sessions/${encodeURIComponent(id)}/tunnel/status`).catch((e: unknown) => {
+      if (e instanceof ApiError && e.status === 404) return null;
+      throw e;
+    }) as Promise<C2TunnelInfo | null>,
   c2TunnelStop: (id: string) => post<{ ok: boolean }>(`/c2/sessions/${encodeURIComponent(id)}/tunnel/stop`),
 
   // ---- assets ----

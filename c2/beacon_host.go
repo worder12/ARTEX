@@ -92,6 +92,10 @@ func detectExternalIP() string {
 	return ""
 }
 
+// DetectExternalIP is the exported wrapper over detectExternalIP (used to tell
+// the operator which public host their SOCKS5 port is reachable on).
+func DetectExternalIP() string { return detectExternalIP() }
+
 // IsCallbackURL reports whether s is a full http(s):// URL — the CDN-fronted
 // callback form (e.g. https://c2.example.com). Bare hosts return false.
 func IsCallbackURL(s string) bool {

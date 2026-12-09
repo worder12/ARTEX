@@ -1753,6 +1753,7 @@ export interface C2Listener {
 // One implant that has checked in through a listener.
 export interface C2Session {
   id: string;
+  displayId?: number; // fixed short ID (#N), stable across renames/reconnects
   listenerId: string;
   implantUuid: string;
   hostname: string;
@@ -1771,6 +1772,17 @@ export interface C2Session {
   firstSeenAt: string;
   lastCheckIn: string;
   note: string;
+}
+
+// Live intranet proxy (SOCKS5) for a session: public address + RFC1929 creds.
+export interface C2TunnelInfo {
+  port: number;
+  public_host: string;
+  username: string;
+  password: string;
+  socks_addr: string;
+  token: string;
+  attached: boolean;
 }
 
 // One command queued/executed on a session.

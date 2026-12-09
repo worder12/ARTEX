@@ -38,6 +38,7 @@ type C2Listener struct {
 // C2Session is one implant that has checked in through a listener.
 type C2Session struct {
 	ID            string     `json:"id"`
+	DisplayID     int64      `json:"displayId"`
 	ListenerID    string     `json:"listenerId"`
 	ImplantUUID   string     `json:"implantUuid"`
 	Hostname      string     `json:"hostname"`
@@ -215,13 +216,13 @@ func (d *DB) DeleteC2Listener(id string) error {
 // Sessions
 // ---------------------------------------------------------------------------
 
-const c2SessionCols = `id, listener_id, implant_uuid, hostname, username, os, arch, pid, process_name,
+const c2SessionCols = `id, display_id, listener_id, implant_uuid, hostname, username, os, arch, pid, process_name,
 	is_admin, internal_ip, external_ip, user_agent, sleep_seconds, jitter_percent, status,
 	first_seen_at, last_check_in, metadata_json, note`
 
 func scanC2Session(row interface{ Scan(...any) error }) (*C2Session, error) {
 	var s C2Session
-	err := row.Scan(&s.ID, &s.ListenerID, &s.ImplantUUID, &s.Hostname, &s.Username, &s.OS, &s.Arch,
+	err := row.Scan(&s.ID, &s.DisplayID, &s.ListenerID, &s.ImplantUUID, &s.Hostname, &s.Username, &s.OS, &s.Arch,
 		&s.PID, &s.ProcessName, &s.IsAdmin, &s.InternalIP, &s.ExternalIP, &s.UserAgent,
 		&s.SleepSeconds, &s.JitterPercent, &s.Status, &s.FirstSeenAt, &s.LastCheckIn, &s.Metadata, &s.Note)
 	if err == sql.ErrNoRows {
