@@ -554,7 +554,7 @@ export default function C2Page() {
                     );
                   })}
                 </div>
-                <div className="min-h-0 flex-1">
+                <div className="min-h-0 flex-1 overflow-hidden">
                   {openTabs.map((id) => {
                     const s = byId.get(id);
                     if (!s) return null;

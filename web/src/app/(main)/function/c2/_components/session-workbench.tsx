@@ -443,85 +443,59 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
   const prompt = `${session.username ?? "?"}@${session.hostname ?? "?"}$`;
 
   return (
-    <div className="flex h-full min-h-0">
-      {/* ---- session info (left of the terminal) ---- */}
-      <aside className="flex w-60 shrink-0 flex-col gap-3 overflow-y-auto border-r p-3">
-        <div>
-          <div className="truncate font-mono text-sm font-medium">
-            {session.username}@{session.hostname}
-          </div>
-          <div className="mt-1 flex items-center gap-2">
-            {statusBadge(session.status)}
-            {session.isAdmin && <span className="text-xs text-amber-600">admin</span>}
-          </div>
-        </div>
-        <div className="grid grid-cols-1 gap-1.5 font-mono text-[11px]">
-          <div>
-            <span className="text-muted-foreground">OS/Arch: </span>
-            {session.os}/{session.arch}
-          </div>
-          <div>
-            <span className="text-muted-foreground">{t("Internal IP")}: </span>
-            {session.internalIp || "—"}
-          </div>
-          <div>
-            <span className="text-muted-foreground">{t("External IP")}: </span>
-            {session.externalIp || "—"}
-          </div>
-          <div>
-            <span className="text-muted-foreground">PID: </span>
-            {session.pid || "—"}
-          </div>
-          <div>
-            <span className="text-muted-foreground">{t("First Seen")}: </span>
-            {fmtTime(session.firstSeenAt)}
-          </div>
-          <div>
-            <span className="text-muted-foreground">{t("Last Check-in")}: </span>
-            {fmtTime(session.lastCheckIn)}
-          </div>
-        </div>
-        <div className="space-y-1.5">
-          <Label className="text-[11px]">{t("Main business note")}</Label>
-          <Textarea
+    <div className="flex h-full min-h-0 flex-col">
+      {/* ---- session info header (same box as the tabs, red-team style) ---- */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-b px-3 py-2">
+        <span className="flex items-center gap-1.5 font-mono text-sm font-medium">
+          <span className={cn("size-1.5 rounded-full", session.status === "active" ? "bg-emerald-500" : "bg-red-500")} />
+          {session.username}@{session.hostname}
+        </span>
+        {statusBadge(session.status)}
+        {session.isAdmin && <span className="text-xs text-amber-600">admin</span>}
+        <span className="text-muted-foreground font-mono text-[11px]">
+          {session.os}/{session.arch}
+        </span>
+        <span className="text-muted-foreground font-mono text-[11px]">{session.internalIp}</span>
+        {session.externalIp && session.externalIp !== session.internalIp && (
+          <span className="text-muted-foreground font-mono text-[11px]">→ {session.externalIp}</span>
+        )}
+        <span className="text-muted-foreground font-mono text-[11px]">PID {session.pid || "—"}</span>
+        <span className="text-muted-foreground font-mono text-[11px]">{fmtTime(session.lastCheckIn)}</span>
+        <div className="ml-auto flex items-center gap-1.5">
+          <Input
             value={noteDraft}
             onChange={(e) => setNoteDraft(e.target.value)}
-            placeholder={t("What this target mainly runs — e.g. order API, admin panel, CI runner")}
-            className="min-h-16 text-[11px]"
+            placeholder={t("Main business note")}
+            className="h-7 w-44 text-[11px]"
+            title={t("Main business note")}
           />
-          <Button size="sm" variant="outline" className="h-7 w-full text-[11px]" onClick={saveNote} disabled={noteSaving}>
-            {noteSaving ? t("Saving…") : t("Save note")}
+          <Button size="sm" variant="outline" className="h-7 px-2 text-[11px]" onClick={saveNote} disabled={noteSaving}>
+            {noteSaving ? t("Saving…") : t("Save")}
           </Button>
-        </div>
-        <div className="space-y-1.5">
-          <Label className="text-[11px]">{t("Beacon interval (HTTP sessions)")}</Label>
-          <div className="flex gap-1.5">
-            <Input
-              type="number"
-              min={1}
-              value={sleepDraft}
-              onChange={(e) => setSleepDraft(e.target.value)}
-              className="h-7 text-[11px]"
-              title={t("Sleep (s)")}
-            />
-            <Input
-              type="number"
-              min={0}
-              max={100}
-              value={jitterDraft}
-              onChange={(e) => setJitterDraft(e.target.value)}
-              className="h-7 text-[11px]"
-              title={t("Jitter (%)")}
-            />
-          </div>
-          <Button size="sm" variant="outline" className="h-7 w-full text-[11px]" onClick={saveSleep}>
+          <Input
+            value={sleepDraft}
+            onChange={(e) => setSleepDraft(e.target.value)}
+            className="h-7 w-14 font-mono text-[11px]"
+            title={t("Sleep (s)")}
+            placeholder={t("Sleep (s)")}
+          />
+          <span className="text-muted-foreground text-[11px]">s /</span>
+          <Input
+            value={jitterDraft}
+            onChange={(e) => setJitterDraft(e.target.value)}
+            className="h-7 w-11 font-mono text-[11px]"
+            title={t("Jitter (%)")}
+            placeholder="%"
+          />
+          <span className="text-muted-foreground text-[11px]">%</span>
+          <Button size="sm" variant="outline" className="h-7 px-2 text-[11px]" onClick={saveSleep}>
             {t("Apply")}
           </Button>
         </div>
-      </aside>
+      </div>
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <Tabs defaultValue="terminal" className="flex h-full min-h-0 flex-col gap-3">
+      <Tabs defaultValue="terminal" className="flex h-full min-h-0 flex-1 flex-col gap-2 overflow-hidden px-3 pb-3">
         <TabsList className="w-fit">
           <TabsTrigger value="terminal">{t("Terminal")}</TabsTrigger>
           <TabsTrigger value="files" onClick={() => entries === null && !fBusy && loadDir(fpath, false)}>
@@ -828,8 +802,6 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
           </div>
         </TabsContent>
       </Tabs>
-
-      </div>
 
       {/* file preview */}
       <Dialog open={preview !== null} onOpenChange={(o) => !o && setPreview(null)}>
