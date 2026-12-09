@@ -279,8 +279,18 @@ func (l *HTTPBeaconListener) handleTasks(w http.ResponseWriter, r *http.Request)
 			taskType := env.TaskType
 			cmd, _ := env.Payload["command"].(string)
 			switch TaskType(taskType) {
-			case TaskTypeExec, TaskTypeShell, TaskTypeExit:
+			case TaskTypeExec, TaskTypeShell:
 				// native: pass through
+			case TaskTypeExit:
+				// The bash beacon executes tasks inside a subshell, so a bare
+				// `exit 0` never kills the outer poll loop — the reason a
+				// killed session used to resurrect seconds later. Kill the
+				// recorded beacon PID instead; works for every deployed
+				// dialect, old templates included.
+				if session != nil && session.PID > 0 {
+					taskType = string(TaskTypeExec)
+					cmd = fmt.Sprintf("kill -9 %d 2>/dev/null", session.PID)
+				}
 			default:
 				translated, ok := buildTCPCommand(TaskType(taskType), env.Payload)
 				if !ok {

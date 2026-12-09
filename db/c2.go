@@ -326,8 +326,10 @@ func (d *DB) SetC2SessionSleep(id string, sleepSeconds, jitterPercent int) error
 }
 
 // TouchC2Session refreshes the heartbeat timestamp (and status) of a session.
+// Killed rows are never touched: a beacon that somehow survived its exit task
+// must not resurrect the session (the queued task still reaches it).
 func (d *DB) TouchC2Session(id, status string, t time.Time) error {
-	_, err := d.Exec(`UPDATE c2_sessions SET last_check_in=$2, status=$3 WHERE id=$1`, id, t, status)
+	_, err := d.Exec(`UPDATE c2_sessions SET last_check_in=$2, status=$3 WHERE id=$1 AND status <> 'killed'`, id, t, status)
 	return err
 }
 

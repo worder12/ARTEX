@@ -356,6 +356,13 @@ func (m *Manager) IngestCheckIn(listenerID string, req ImplantCheckInRequest) (*
 	} else {
 		sessID = "s_" + strings.ReplaceAll(uuid.New().String(), "-", "")[:14]
 	}
+	// killed is final: a beacon that survived its exit task keeps checking in,
+	// but must not flip the row back to active (dead → active stays, that is
+	// the normal reconnect path).
+	status := string(SessionActive)
+	if existing != nil && existing.Status == string(SessionKilled) {
+		status = existing.Status
+	}
 	session := &db.C2Session{
 		ID:            sessID,
 		ListenerID:    listenerID,
@@ -372,7 +379,7 @@ func (m *Manager) IngestCheckIn(listenerID string, req ImplantCheckInRequest) (*
 		UserAgent:     req.UserAgent,
 		SleepSeconds:  req.SleepSeconds,
 		JitterPercent: req.JitterPercent,
-		Status:        string(SessionActive),
+		Status:        status,
 		FirstSeenAt:   now,
 		LastCheckIn:   now,
 	}

