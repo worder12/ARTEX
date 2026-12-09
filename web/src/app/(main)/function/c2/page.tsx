@@ -359,7 +359,7 @@ export default function C2Page() {
       >
         [{e.category}]
       </span>
-      <span className="min-w-0 text-xs break-all">{e.message}</span>
+      <span className="min-w-0 text-xs break-all whitespace-pre-wrap">{e.message}</span>
     </div>
   );
 
@@ -654,7 +654,7 @@ export default function C2Page() {
             <Card>
               <CardContent className="flex h-full flex-col gap-3 p-4">
                 <Label className="text-xs">{t("One-liner")}</Label>
-                <div className="bg-muted flex-1 overflow-y-auto rounded p-3 font-mono text-[11px] break-all">
+                <div className="bg-muted flex-1 overflow-y-auto rounded p-3 font-mono text-[11px] break-all whitespace-pre-wrap">
                   {genCmd || t("The generated payload appears here…")}
                 </div>
                 <div className="flex gap-2">
