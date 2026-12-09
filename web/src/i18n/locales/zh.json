@@ -2734,5 +2734,6 @@
   "Kill task queued": "结束任务已下发",
   "Kill failed: {error}": "结束失败:{error}",
   "OS": "系统",
-  "Beacon interval": "心跳间隔"
+  "Beacon interval": "心跳间隔",
+  "Refreshed at {time}": "已刷新 · {time}"
 }

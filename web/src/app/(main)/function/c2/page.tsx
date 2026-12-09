@@ -157,6 +157,20 @@ export default function C2Page() {
       .catch(() => undefined);
   }, []);
 
+  // toolbar button: same data, but reports the outcome (timestamp on success)
+  const manualRefresh = () => {
+    Promise.all([
+      api.c2Listeners().then((r) => setListeners(r.listeners)),
+      api.c2Sessions().then((r) => setSessions(r.sessions)),
+      api.c2Events(50).then((r) => setEvents(r.events ?? [])),
+    ])
+      .then(() => {
+        const at = new Date().toLocaleTimeString(intlLocale, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+        toast.success(t("Refreshed at {time}", { time: at }));
+      })
+      .catch((e) => toast.error(t("Refresh failed: {error}", { error: (e as Error).message })));
+  };
+
   React.useEffect(() => {
     setSoundOn(localStorage.getItem(SOUND_KEY) === "1");
     refresh();
@@ -460,7 +474,7 @@ export default function C2Page() {
           >
             {soundOn ? <Volume2Icon className="size-4" /> : <VolumeXIcon className="size-4" />}
           </Button>
-          <Button variant="ghost" size="icon" className="size-8" onClick={refresh} title={t("Refresh")}>
+          <Button variant="ghost" size="icon" className="size-8" onClick={manualRefresh} title={t("Refresh")}>
             <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} />
           </Button>
         </div>
