@@ -494,7 +494,6 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
         </div>
       </div>
 
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <Tabs defaultValue="terminal" className="flex h-full min-h-0 flex-1 flex-col gap-2 overflow-hidden px-3 pb-3">
         <TabsList className="w-fit">
           <TabsTrigger value="terminal">{t("Terminal")}</TabsTrigger>
