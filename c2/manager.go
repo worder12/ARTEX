@@ -536,6 +536,10 @@ type EnqueueTaskInput struct {
 	TaskType  TaskType
 	Payload   map[string]interface{}
 	Source    string // manual|ai|api
+	// BypassDangerous admits a dangerous task type (kill_proc/upload/
+	// self_delete). Only the REST layer sets it, after the operator confirmed
+	// explicitly — the agent tool path never sets it.
+	BypassDangerous bool
 }
 
 // EnqueueTask queues a task for dispatch when the implant next fetches.
@@ -546,8 +550,8 @@ func (m *Manager) EnqueueTask(in EnqueueTaskInput) (*db.C2Task, error) {
 	if strings.TrimSpace(in.SessionID) == "" {
 		return nil, ErrInvalidInput
 	}
-	if IsDangerousTaskType(in.TaskType) {
-		return nil, &CommonError{Code: "dangerous_task", Message: "task type requires interactive approval (phase 2); refused", HTTP: 403}
+	if IsDangerousTaskType(in.TaskType) && !in.BypassDangerous {
+		return nil, &CommonError{Code: "dangerous_task", Message: "task type requires explicit confirmation; resend with confirm=true", HTTP: 403}
 	}
 	// Upload payloads ride the task row + a synthesized shell command: cap the
 	// base64 content so one task stays within sane row/write sizes (~512 KiB binary).

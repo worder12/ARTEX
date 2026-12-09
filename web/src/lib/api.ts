@@ -549,6 +549,7 @@ export const api = {
     session_id: string;
     task_type: string;
     payload?: Record<string, unknown>;
+    confirm?: boolean;
   }) => post<C2Task>("/c2/tasks", input),
   c2Oneliner: (input: { listener_id?: string; kind?: string; host?: string; port?: number }) =>
     post<{ oneliner: string; kind: string; host: string; port: number }>("/c2/oneliner", input),
@@ -569,6 +570,27 @@ export const api = {
     ),
   c2SessionDeleteFile: (id: string, path: string) =>
     del<{ ok: boolean }>(`/c2/sessions/${encodeURIComponent(id)}/files?path=${encodeURIComponent(path)}`),
+  // c2SessionReadFile fetches a small remote file synchronously as text
+  // (RunTaskSync under the hood — one beacon cycle) for the inline preview.
+  // Raw fetch — the endpoint answers binary, not JSON.
+  c2SessionReadFile: async (id: string, path: string): Promise<string> => {
+    const token = getToken();
+    const r = await fetch(
+      `/api/c2/sessions/${encodeURIComponent(id)}/download?path=${encodeURIComponent(path)}`,
+      { headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) } },
+    );
+    if (!r.ok) {
+      let message = `GET download: ${r.status}`;
+      try {
+        const payload = (await r.clone().json()) as { error?: unknown };
+        if (typeof payload.error === "string" && payload.error.trim()) message = payload.error.trim();
+      } catch {
+        /* binary error body */
+      }
+      throw new Error(message);
+    }
+    return r.text();
+  },
   c2SessionDownload: async (id: string, path: string) => {
     const token = getToken();
     const resp = await fetch(`/api/c2/sessions/${encodeURIComponent(id)}/download?path=${encodeURIComponent(path)}`, {

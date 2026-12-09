@@ -1,18 +1,27 @@
 "use client";
 
-// Session workbench: one live C2 session, three inner tabs — terminal
-// (task history + command input), files (remote browser: list/download/
-// upload/delete) and processes (ps table). File and process actions are
-// synchronous task round-trips: one beacon cycle each (~5s default sleep),
-// so every action shows a pending state.
+// Session workbench (VShell-style): one live C2 session, three inner tabs.
+//   terminal  — continuous command/output stream (green prompt), ↑/↓ history
+//               persisted per session, Ctrl+L clears the view
+//   files     — remote browser: breadcrumb + back, list/download/upload/
+//               delete/rename/mkdir, inline text preview (≤64 KiB)
+//   processes — searchable sortable ps table with a double-confirmed kill
+// File and process actions are synchronous task round-trips (one beacon
+// cycle each, ~5s default sleep) and show a pending state while waiting.
 
 import * as React from "react";
 import {
+  ArrowLeftIcon,
   ChevronRightIcon,
   DownloadIcon,
-  FolderIcon,
+  EyeIcon,
   FileIcon,
+  FolderIcon,
+  FolderPlusIcon,
+  PenLineIcon,
   RefreshCwIcon,
+  SearchIcon,
+  SkullIcon,
   Trash2Icon,
   UploadIcon,
 } from "lucide-react";
@@ -20,6 +29,12 @@ import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
   Table,
@@ -34,6 +49,9 @@ import { cn } from "@/lib/utils";
 import { api } from "@/lib/api";
 import type { C2DirEntry, C2ProcessRow, C2Session, C2Task } from "@/lib/types";
 import { intlLocale, t } from "@/i18n";
+
+const PREVIEW_MAX = 64 * 1024;
+const HISTORY_MAX = 100;
 
 function fmtTime(v: number | string | undefined): string {
   if (!v) return "—";
@@ -70,21 +88,39 @@ function statusBadge(status: string) {
 }
 
 export function SessionWorkbench({ session }: { session: C2Session }) {
-  // terminal state
+  // ---- terminal ----
   const [tasks, setTasks] = React.useState<C2Task[]>([]);
   const [command, setCommand] = React.useState("");
   const [sending, setSending] = React.useState(false);
+  const [clearedBefore, setClearedBefore] = React.useState<string | null>(null);
+  const [histIdx, setHistIdx] = React.useState(-1);
+  const historyRef = React.useRef<string[]>([]);
+  const scrollRef = React.useRef<HTMLDivElement>(null);
+  const histKey = `artex.c2.hist.${session.id}`;
 
-  // file browser state
+  // ---- files ----
   const [fpath, setFpath] = React.useState("/");
   const [fpathInput, setFpathInput] = React.useState("/");
+  const [fpathPrev, setFpathPrev] = React.useState<string[]>([]);
   const [entries, setEntries] = React.useState<C2DirEntry[] | null>(null);
   const [fBusy, setFBusy] = React.useState(false);
   const uploadRef = React.useRef<HTMLInputElement>(null);
-
-  // process state
-  const [procs, setProcs] = React.useState<C2ProcessRow[] | null>(null);
+  const [preview, setPreview] = React.useState<{ name: string; text: string } | null>(null);
   const [pBusy, setPBusy] = React.useState(false);
+
+  // ---- processes ----
+  const [procs, setProcs] = React.useState<C2ProcessRow[] | null>(null);
+  const [prBusy, setPrBusy] = React.useState(false);
+  const [pSearch, setPSearch] = React.useState("");
+  const [pSort, setPSort] = React.useState<{ key: "pid" | "user"; dir: 1 | -1 }>({ key: "pid", dir: 1 });
+
+  React.useEffect(() => {
+    try {
+      historyRef.current = JSON.parse(localStorage.getItem(histKey) ?? "[]") as string[];
+    } catch {
+      historyRef.current = [];
+    }
+  }, [histKey]);
 
   const loadTasks = React.useCallback(() => {
     api
@@ -99,46 +135,122 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
     return () => window.clearInterval(timer);
   }, [loadTasks]);
 
+  // auto-scroll the terminal stream to the newest output
+  React.useEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [tasks]);
+
+  const pushHistory = (cmd: string) => {
+    const cur = historyRef.current;
+    historyRef.current = [cmd, ...cur.filter((c) => c !== cmd)].slice(0, HISTORY_MAX);
+    try {
+      localStorage.setItem(histKey, JSON.stringify(historyRef.current));
+    } catch {
+      /* best-effort */
+    }
+    setHistIdx(-1);
+  };
+
+  const sendCommand = (raw?: string) => {
+    const cmd = (raw ?? command).trim();
+    if (!cmd || sending) return;
+    if (cmd === "clear" || cmd === "cls") {
+      setClearedBefore(tasks.length ? tasks[tasks.length - 1].id : "all");
+      setCommand("");
+      return;
+    }
+    setSending(true);
+    api
+      .c2CreateTask({
+        session_id: session.id,
+        task_type: "exec",
+        payload: { command: cmd, timeout_seconds: 90 },
+      })
+      .then(() => {
+        setCommand("");
+        pushHistory(cmd);
+        loadTasks();
+      })
+      .catch((e) => toast.error(t("Send failed: {error}", { error: (e as Error).message })))
+      .finally(() => setSending(false));
+  };
+
+  const onCmdKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      sendCommand();
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      const h = historyRef.current;
+      if (h.length === 0) return;
+      const next = histIdx < 0 ? 0 : Math.min(histIdx + 1, h.length - 1);
+      setHistIdx(next);
+      setCommand(h[next]);
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (histIdx < 0) return;
+      const next = histIdx - 1;
+      setHistIdx(next);
+      setCommand(next < 0 ? "" : historyRef.current[next]);
+    } else if (e.key === "l" && e.ctrlKey) {
+      e.preventDefault();
+      setClearedBefore(tasks.length ? tasks[tasks.length - 1].id : "all");
+    }
+  };
+
+  // ---- files ----
+
   const loadDir = React.useCallback(
-    (p: string) => {
+    (p: string, remember = true) => {
       setFBusy(true);
       api
         .c2SessionFiles(session.id, p)
         .then((r) => {
           setEntries(r.entries);
+          if (remember && fpath && fpath !== (r.path || p)) setFpathPrev((cur) => [...cur, fpath]);
           setFpath(r.path || p);
           setFpathInput(r.path || p);
         })
         .catch((e) => toast.error(t("Listing failed: {error}", { error: (e as Error).message })))
         .finally(() => setFBusy(false));
     },
-    [session.id],
+    [session.id, fpath],
   );
 
-  const loadProcs = React.useCallback(() => {
+  const goBack = () => {
+    setFpathPrev((cur) => {
+      if (cur.length === 0) return cur;
+      const prev = cur[cur.length - 1];
+      // replace-without-remember: loadDir would push fpath again
+      setFBusy(true);
+      api
+        .c2SessionFiles(session.id, prev)
+        .then((r) => {
+          setEntries(r.entries);
+          setFpath(r.path || prev);
+          setFpathInput(r.path || prev);
+        })
+        .catch((e) => toast.error(t("Listing failed: {error}", { error: (e as Error).message })))
+        .finally(() => setFBusy(false));
+      return cur.slice(0, -1);
+    });
+  };
+
+  const openPreview = (e: C2DirEntry) => {
+    if (e.dir || e.size > PREVIEW_MAX) {
+      toast.error(t("Preview is for text files up to 64 KiB"));
+      return;
+    }
+    const full = fpath.replace(/\/$/, "") + "/" + e.name;
     setPBusy(true);
     api
-      .c2SessionProcesses(session.id)
-      .then((r) => setProcs(r.processes))
-      .catch((e) => toast.error(t("Process list failed: {error}", { error: (e as Error).message })))
+      .c2SessionReadFile(session.id, full)
+      .then((text) => setPreview({ name: e.name, text }))
+      .catch((err) => toast.error(t("Preview failed: {error}", { error: (err as Error).message })))
       .finally(() => setPBusy(false));
-  }, [session.id]);
-
-  const sendCommand = () => {
-    if (!command.trim()) return;
-    setSending(true);
-    api
-      .c2CreateTask({
-        session_id: session.id,
-        task_type: "exec",
-        payload: { command: command.trim(), timeout_seconds: 90 },
-      })
-      .then(() => {
-        setCommand("");
-        loadTasks();
-      })
-      .catch((e) => toast.error(t("Send failed: {error}", { error: (e as Error).message })))
-      .finally(() => setSending(false));
   };
 
   const downloadFile = (name: string) => {
@@ -162,9 +274,48 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
       .c2SessionDeleteFile(session.id, full)
       .then(() => {
         toast.success(t("Deleted"));
-        loadDir(fpath);
+        loadDir(fpath, false);
       })
       .catch((err) => toast.error(t("Delete failed: {error}", { error: (err as Error).message })))
+      .finally(() => setFBusy(false));
+  };
+
+  const renameFile = (e: C2DirEntry) => {
+    const next = window.prompt(t('Rename "{name}" to:', { name: e.name }), e.name);
+    if (!next || next === e.name) return;
+    const from = fpath.replace(/\/$/, "") + "/" + e.name;
+    const to = fpath.replace(/\/$/, "") + "/" + next;
+    setFBusy(true);
+    api
+      .c2CreateTask({
+        session_id: session.id,
+        task_type: "exec",
+        payload: { command: `mv -- ${JSON.stringify(from)} ${JSON.stringify(to)}`, timeout_seconds: 60 },
+      })
+      .then(() => {
+        toast.success(t("Rename queued"));
+        window.setTimeout(() => loadDir(fpath, false), 6000);
+      })
+      .catch((err) => toast.error(t("Rename failed: {error}", { error: (err as Error).message })))
+      .finally(() => setFBusy(false));
+  };
+
+  const mkdir = () => {
+    const name = window.prompt(t("New directory name:"));
+    if (!name || !name.trim()) return;
+    const full = fpath.replace(/\/$/, "") + "/" + name.trim();
+    setFBusy(true);
+    api
+      .c2CreateTask({
+        session_id: session.id,
+        task_type: "exec",
+        payload: { command: `mkdir -p -- ${JSON.stringify(full)}`, timeout_seconds: 60 },
+      })
+      .then(() => {
+        toast.success(t("Directory creation queued"));
+        window.setTimeout(() => loadDir(fpath, false), 6000);
+      })
+      .catch((err) => toast.error(t("Failed: {error}", { error: (err as Error).message })))
       .finally(() => setFBusy(false));
   };
 
@@ -185,7 +336,7 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
         .c2SessionUpload(session.id, target, b64)
         .then(() => {
           toast.success(t("Uploaded {name}", { name: f.name }));
-          loadDir(fpath);
+          loadDir(fpath, false);
         })
         .catch((e) => toast.error(t("Upload failed: {error}", { error: (e as Error).message })))
         .finally(() => setFBusy(false));
@@ -210,70 +361,122 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
     [entries],
   );
 
+  // ---- processes ----
+
+  const loadProcs = React.useCallback(() => {
+    setPrBusy(true);
+    api
+      .c2SessionProcesses(session.id)
+      .then((r) => setProcs(r.processes))
+      .catch((e) => toast.error(t("Process list failed: {error}", { error: (e as Error).message })))
+      .finally(() => setPrBusy(false));
+  }, [session.id]);
+
+  const filteredProcs = React.useMemo(() => {
+    const q = pSearch.trim().toLowerCase();
+    return (procs ?? [])
+      .filter((p) => !q || p.cmd.toLowerCase().includes(q) || p.user.toLowerCase().includes(q) || String(p.pid) === q)
+      .slice()
+      .sort((a, b) => {
+        if (pSort.key === "pid") return (Number(a.pid) - Number(b.pid)) * pSort.dir;
+        return a.user.localeCompare(b.user) * pSort.dir;
+      });
+  }, [procs, pSearch, pSort]);
+
+  const killProcess = (p: C2ProcessRow) => {
+    const pid = Number(p.pid);
+    if (!Number.isFinite(pid) || pid <= 0) return;
+    // double confirmation (C2-①): the backend additionally demands confirm=true
+    if (!window.confirm(t('Kill process {pid} ({cmd})?', { pid: p.pid, cmd: p.cmd.slice(0, 60) }))) return;
+    if (!window.confirm(t("This is irreversible. Kill process {pid} anyway?", { pid: p.pid }))) return;
+    api
+      .c2CreateTask({
+        session_id: session.id,
+        task_type: "kill_proc",
+        payload: { pid },
+        confirm: true,
+      })
+      .then(() => toast.success(t("Kill task queued")))
+      .catch((e) => toast.error(t("Kill failed: {error}", { error: (e as Error).message })));
+  };
+
+  const clearedIdx = React.useMemo(() => {
+    if (!clearedBefore) return -1;
+    return tasks.findIndex((x) => x.id === clearedBefore);
+  }, [clearedBefore, tasks]);
+  const visibleTasks = clearedIdx >= 0 ? tasks.slice(clearedIdx + 1) : tasks;
+  const prompt = `${session.username ?? "?"}@${session.hostname ?? "?"}$`;
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <Tabs defaultValue="terminal" className="flex h-full min-h-0 flex-col gap-3">
         <TabsList className="w-fit">
           <TabsTrigger value="terminal">{t("Terminal")}</TabsTrigger>
-          <TabsTrigger value="files" onClick={() => entries === null && !fBusy && loadDir(fpath)}>
+          <TabsTrigger value="files" onClick={() => entries === null && !fBusy && loadDir(fpath, false)}>
             {t("Files")}
           </TabsTrigger>
-          <TabsTrigger value="processes" onClick={() => procs === null && !pBusy && loadProcs()}>
+          <TabsTrigger value="processes" onClick={() => procs === null && !prBusy && loadProcs()}>
             {t("Processes")}
           </TabsTrigger>
         </TabsList>
 
-        {/* ---- terminal ---- */}
+        {/* ---- terminal: continuous stream ---- */}
         <TabsContent value="terminal" className="mt-0 flex min-h-0 flex-1 flex-col">
-          <div className="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto p-1">
-            <div className="flex flex-col gap-2">
-              {tasks.length === 0 && (
-                <div className="text-muted-foreground p-6 text-center text-sm">
-                  {t("No tasks yet — type a command below")}
+          <div
+            ref={scrollRef}
+            className="bg-muted/40 min-h-0 flex-1 overflow-y-auto rounded border p-3 font-mono text-xs leading-relaxed"
+          >
+            {visibleTasks.length === 0 && (
+              <div className="text-muted-foreground p-6 text-center">{t("No tasks yet — type a command below")}</div>
+            )}
+            {visibleTasks.map((task) => (
+              <div key={task.id} className="mb-2">
+                <div className="flex items-start gap-2">
+                  <span className="shrink-0 font-medium text-emerald-600 dark:text-emerald-400">{prompt}</span>
+                  <span className="min-w-0 flex-1 break-all whitespace-pre-wrap">
+                    {String(task.payload?.command ?? task.taskType)}
+                  </span>
+                  <span className="flex shrink-0 items-center gap-1.5">
+                    {task.taskType === "download" && task.status === "success" && (
+                      <a
+                        href={`/api/c2/tasks/${encodeURIComponent(task.id)}/download`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-muted-foreground hover:text-foreground"
+                        title={t("Download")}
+                      >
+                        <DownloadIcon className="size-3.5" />
+                      </a>
+                    )}
+                    {statusBadge(task.status)}
+                  </span>
                 </div>
-              )}
-              {tasks.map((task) => (
-                <div key={task.id} className="rounded border p-2 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono">$ {String(task.payload?.command ?? task.taskType)}</span>
-                    <div className="flex items-center gap-2">
-                      {task.taskType === "download" && task.status === "success" && (
-                        <a
-                          href={`/api/c2/tasks/${encodeURIComponent(task.id)}/download`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-muted-foreground hover:text-foreground"
-                          title={t("Download")}
-                        >
-                          <DownloadIcon className="size-3.5" />
-                        </a>
-                      )}
-                      {statusBadge(task.status)}
-                    </div>
-                  </div>
-                  {(task.resultText || task.error) && (
-                    <pre className="bg-muted mt-2 max-h-64 overflow-auto rounded p-2 font-mono text-[11px] whitespace-pre-wrap">
-                      {task.error || task.resultText}
-                    </pre>
-                  )}
-                  <div className="text-muted-foreground mt-1 font-mono text-[10px]">
-                    {fmtTime(task.createdAt)}
-                    {task.durationMs ? ` · ${task.durationMs}ms` : ""}
-                  </div>
+                {(task.resultText || task.error) && (
+                  <pre className="mt-1 ml-4 max-h-72 overflow-auto rounded bg-transparent p-1 whitespace-pre-wrap">
+                    {task.error || task.resultText}
+                  </pre>
+                )}
+                <div className="text-muted-foreground mt-0.5 ml-4 text-[10px]">
+                  {fmtTime(task.createdAt)}
+                  {task.durationMs ? ` · ${task.durationMs}ms` : ""}
                 </div>
-              ))}
-            </div>
+              </div>
+            ))}
           </div>
-          <div className="flex items-center gap-2 border-t p-3">
+          <div className="mt-2 flex items-center gap-2">
+            <span className="shrink-0 font-mono text-xs font-medium text-emerald-600 dark:text-emerald-400">
+              {prompt}
+            </span>
             <Input
               value={command}
               onChange={(e) => setCommand(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && !sending && sendCommand()}
-              placeholder={t("Command to run on the session…")}
+              onKeyDown={onCmdKeyDown}
+              placeholder={t("Command… (↑/↓ history · Ctrl+L clear)")}
               className="font-mono text-xs"
               spellCheck={false}
+              autoFocus
             />
-            <Button size="sm" onClick={sendCommand} disabled={!command.trim() || sending}>
+            <Button size="sm" onClick={() => sendCommand()} disabled={!command.trim() || sending}>
               {sending ? t("Sending…") : t("Run")}
             </Button>
           </div>
@@ -282,6 +485,9 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
         {/* ---- files ---- */}
         <TabsContent value="files" className="mt-0 flex min-h-0 flex-1 flex-col gap-2">
           <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" size="sm" className="h-8" onClick={goBack} disabled={fpathPrev.length === 0 || fBusy}>
+              <ArrowLeftIcon className="size-3.5" /> {t("Back")}
+            </Button>
             <div className="flex min-w-0 flex-1 items-center gap-1 text-sm">
               {crumbs.map((c, i) => (
                 <React.Fragment key={c.path}>
@@ -303,24 +509,22 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
               value={fpathInput}
               onChange={(e) => setFpathInput(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && loadDir(fpathInput)}
-              className="h-8 w-64 font-mono text-xs"
+              className="h-8 w-56 font-mono text-xs"
               spellCheck={false}
             />
-            <Button variant="outline" size="sm" className="h-8" onClick={() => loadDir(fpath)} disabled={fBusy}>
+            <Button variant="outline" size="sm" className="h-8" onClick={() => loadDir(fpath, false)} disabled={fBusy}>
               <RefreshCwIcon className={cn("size-3.5", fBusy && "animate-spin")} /> {t("Refresh")}
+            </Button>
+            <Button variant="outline" size="sm" className="h-8" onClick={mkdir} disabled={fBusy}>
+              <FolderPlusIcon className="size-3.5" /> {t("New folder")}
             </Button>
             <Button variant="outline" size="sm" className="h-8" onClick={() => uploadRef.current?.click()} disabled={fBusy}>
               <UploadIcon className="size-3.5" /> {t("Upload")}
             </Button>
-            <input
-              ref={uploadRef}
-              type="file"
-              className="hidden"
-              onChange={(e) => doUpload(e.target.files)}
-            />
+            <input ref={uploadRef} type="file" className="hidden" onChange={(e) => doUpload(e.target.files)} />
           </div>
           {fBusy && (
-            <div className="text-muted-foreground px-1 text-xs animate-pulse">
+            <div className="text-muted-foreground animate-pulse px-1 text-xs">
               {t("Waiting for the target to answer (one beacon cycle, ~5s)…")}
             </div>
           )}
@@ -331,7 +535,7 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
                   <TableHead>{t("Name")}</TableHead>
                   <TableHead className="w-24 text-right">{t("Size")}</TableHead>
                   <TableHead className="w-36">{t("Modified")}</TableHead>
-                  <TableHead className="w-24 text-right">{t("Actions")}</TableHead>
+                  <TableHead className="w-32 text-right">{t("Actions")}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -354,7 +558,7 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
                     <TableCell>
                       <button
                         type="button"
-                        onClick={() => (e.dir ? loadDir(fpath.replace(/\/$/, "") + "/" + e.name) : undefined)}
+                        onClick={() => (e.dir ? loadDir(fpath.replace(/\/$/, "") + "/" + e.name) : openPreview(e))}
                         className="flex items-center gap-2 text-left hover:underline"
                       >
                         {e.dir ? (
@@ -372,16 +576,38 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
                     <TableCell>
                       <div className="flex items-center justify-end gap-1">
                         {!e.dir && (
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="size-7"
-                            title={t("Download")}
-                            disabled={fBusy}
-                            onClick={() => downloadFile(e.name)}
-                          >
-                            <DownloadIcon className="size-3.5" />
-                          </Button>
+                          <>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="size-7"
+                              title={t("Preview")}
+                              disabled={fBusy || pBusy}
+                              onClick={() => openPreview(e)}
+                            >
+                              <EyeIcon className="size-3.5" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="size-7"
+                              title={t("Download")}
+                              disabled={fBusy}
+                              onClick={() => downloadFile(e.name)}
+                            >
+                              <DownloadIcon className="size-3.5" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="size-7"
+                              title={t("Rename")}
+                              disabled={fBusy}
+                              onClick={() => renameFile(e)}
+                            >
+                              <PenLineIcon className="size-3.5" />
+                            </Button>
+                          </>
                         )}
                         <Button
                           variant="ghost"
@@ -401,16 +627,46 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
             </Table>
           </div>
           <p className="text-muted-foreground text-[11px]">
-            {t("Browse / download / upload (≤512 KiB) / delete single files. Every action is one command round-trip on the target.")}
+            {t("Click a file to preview (≤64 KiB text). Rename/new-folder go through one exec round-trip each.")}
           </p>
         </TabsContent>
 
         {/* ---- processes ---- */}
         <TabsContent value="processes" className="mt-0 flex min-h-0 flex-1 flex-col gap-2">
-          <div className="flex items-center justify-between">
-            <p className="text-muted-foreground text-xs">{procs ? `${procs.length} ${t("processes")}` : ""}</p>
-            <Button variant="outline" size="sm" className="h-8" onClick={loadProcs} disabled={pBusy}>
-              <RefreshCwIcon className={cn("size-3.5", pBusy && "animate-spin")} /> {t("Refresh")}
+          <div className="flex items-center gap-2">
+            <div className="relative min-w-0 flex-1 max-w-xs">
+              <SearchIcon className="text-muted-foreground absolute top-1/2 left-2 size-3.5 -translate-y-1/2" />
+              <Input
+                value={pSearch}
+                onChange={(e) => setPSearch(e.target.value)}
+                placeholder={t("Search user / pid / command…")}
+                className="h-8 pl-7 text-xs"
+              />
+            </div>
+            <p className="text-muted-foreground text-xs">
+              {procs ? `${filteredProcs.length}/${procs.length} ${t("processes")}` : ""}
+            </p>
+            <div className="flex-1" />
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8"
+              onClick={() => setPSort((s) => ({ key: "pid", dir: s.key === "pid" ? (s.dir === 1 ? -1 : 1) : 1 }))}
+              title={t("Sort by PID")}
+            >
+              PID {pSort.key === "pid" ? (pSort.dir === 1 ? "↑" : "↓") : ""}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8"
+              onClick={() => setPSort((s) => ({ key: "user", dir: s.key === "user" ? (s.dir === 1 ? -1 : 1) : 1 }))}
+              title={t("Sort by user")}
+            >
+              {t("User")} {pSort.key === "user" ? (pSort.dir === 1 ? "↑" : "↓") : ""}
+            </Button>
+            <Button variant="outline" size="sm" className="h-8" onClick={loadProcs} disabled={prBusy}>
+              <RefreshCwIcon className={cn("size-3.5", prBusy && "animate-spin")} /> {t("Refresh")}
             </Button>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto rounded border">
@@ -421,24 +677,38 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
                   <TableHead className="w-20">{t("PID")}</TableHead>
                   <TableHead className="w-32">{t("Started")}</TableHead>
                   <TableHead>{t("Command")}</TableHead>
+                  <TableHead className="w-20 text-right">{t("Actions")}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {procs === null && (
                   <TableRow>
-                    <TableCell colSpan={4} className="text-muted-foreground py-8 text-center text-sm">
-                      {pBusy
+                    <TableCell colSpan={5} className="text-muted-foreground py-8 text-center text-sm">
+                      {prBusy
                         ? t("Waiting for the target to answer (one beacon cycle, ~5s)…")
                         : t("Click Refresh to list the target's processes")}
                     </TableCell>
                   </TableRow>
                 )}
-                {(procs ?? []).map((p, i) => (
+                {filteredProcs.map((p, i) => (
                   <TableRow key={`${p.pid}-${i}`}>
                     <TableCell className="font-mono text-xs">{p.user}</TableCell>
                     <TableCell className="font-mono text-xs">{p.pid}</TableCell>
                     <TableCell className="text-muted-foreground font-mono text-xs">{p.time}</TableCell>
                     <TableCell className="font-mono text-xs break-all">{p.cmd}</TableCell>
+                    <TableCell>
+                      <div className="flex justify-end">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="text-destructive size-7"
+                          title={t("Kill process (double confirm)")}
+                          onClick={() => killProcess(p)}
+                        >
+                          <SkullIcon className="size-3.5" />
+                        </Button>
+                      </div>
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -446,6 +716,18 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
           </div>
         </TabsContent>
       </Tabs>
+
+      {/* file preview */}
+      <Dialog open={preview !== null} onOpenChange={(o) => !o && setPreview(null)}>
+        <DialogContent className="sm:max-w-3xl">
+          <DialogHeader>
+            <DialogTitle className="font-mono text-sm">{preview?.name}</DialogTitle>
+          </DialogHeader>
+          <pre className="bg-muted max-h-[60vh] overflow-auto rounded p-3 font-mono text-[11px] whitespace-pre-wrap">
+            {preview?.text}
+          </pre>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -194,16 +194,28 @@ func (s *Server) c2CreateTask(w http.ResponseWriter, r *http.Request) {
 		TaskType  string                 `json:"task_type"`
 		Payload   map[string]interface{} `json:"payload"`
 		Source    string                 `json:"source"`
+		Confirm   bool                   `json:"confirm"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		writeErr(w, 400, "invalid JSON body")
 		return
 	}
+	// Dangerous types need the operator's explicit confirm flag (the UI asks
+	// twice); the agent tool path has no way to set it.
+	bypass := false
+	if c2.IsDangerousTaskType(c2.TaskType(req.TaskType)) {
+		if !req.Confirm {
+			writeErr(w, 403, "dangerous task type: resend with confirm=true after operator confirmation")
+			return
+		}
+		bypass = true
+	}
 	t, err := m.EnqueueTask(c2.EnqueueTaskInput{
-		SessionID: req.SessionID,
-		TaskType:  c2.TaskType(req.TaskType),
-		Payload:   req.Payload,
-		Source:    strDefault(req.Source, "manual"),
+		SessionID:       req.SessionID,
+		TaskType:        c2.TaskType(req.TaskType),
+		Payload:         req.Payload,
+		Source:          strDefault(req.Source, "manual"),
+		BypassDangerous: bypass,
 	})
 	if err != nil {
 		c2Error(w, err)

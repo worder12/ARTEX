@@ -1,19 +1,23 @@
 "use client";
 
-// C2 console — VShell-style operator layout: dashboard (stat cards + live
-// events), sessions (workbench per session: terminal / files / processes),
-// payload generation, listeners and the full event log. All data refreshes on
-// a 5s poll; events also stream over SSE.
+// C2 console — VShell-style operator layout:
+//   top toolbar    compact stats + listener/payload/notify controls
+//   left sidebar   session list (online/offline groups), click opens a tab
+//   main area      one tab per open session (kept mounted → state survives
+//                  switching), welcome panel when nothing is open
+//   bottom bar     latest event, expandable to the full live feed; clicking a
+//                  session event jumps to that session's tab
 
 import * as React from "react";
 import {
   ActivityIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
   CopyIcon,
   CrosshairIcon,
-  CpuIcon,
   InfoIcon,
-  ListChecksIcon,
-  MonitorIcon,
+  ListIcon,
+  MonitorSmartphoneIcon,
   PlayIcon,
   PlusIcon,
   PowerIcon,
@@ -21,6 +25,9 @@ import {
   SquareIcon,
   TerminalIcon,
   Trash2Icon,
+  Volume2Icon,
+  VolumeXIcon,
+  XIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -43,30 +50,17 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  Sheet,
-  SheetContent,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { api, sseUrl } from "@/lib/api";
-import type { C2Event, C2Listener, C2Session, C2Task } from "@/lib/types";
+import type { C2Event, C2Listener, C2Session } from "@/lib/types";
 import { intlLocale, t } from "@/i18n";
 
 import { SessionWorkbench } from "./_components/session-workbench";
 
 const REFRESH_MS = 5000;
+const SOUND_KEY = "artex.c2.sound";
 
 function fmtTime(v: string | undefined): string {
   if (!v) return "—";
@@ -85,11 +79,16 @@ function statusBadge(status: string) {
   const map: Record<string, string> = {
     running: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
     active: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
+    success: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
     stopped: "bg-muted text-muted-foreground",
     sleeping: "bg-sky-500/15 text-sky-600 dark:text-sky-400",
+    queued: "bg-sky-500/15 text-sky-600 dark:text-sky-400",
+    sent: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
     error: "bg-red-500/15 text-red-600 dark:text-red-400",
     failed: "bg-red-500/15 text-red-600 dark:text-red-400",
     dead: "bg-red-500/15 text-red-600 dark:text-red-400",
+    killed: "bg-red-500/15 text-red-600 dark:text-red-400",
+    cancelled: "bg-muted text-muted-foreground",
   };
   return (
     <Badge variant="secondary" className={cn("font-mono text-[11px]", map[status])}>
@@ -98,41 +97,38 @@ function statusBadge(status: string) {
   );
 }
 
-function StatCard({
-  icon,
-  label,
-  value,
-  sub,
-}: {
-  icon: React.ReactNode;
-  label: string;
-  value: string;
-  sub?: string;
-}) {
-  return (
-    <Card>
-      <CardContent className="flex items-center gap-3 p-4">
-        <div className="bg-primary/10 text-primary flex size-10 shrink-0 items-center justify-center rounded-lg">
-          {icon}
-        </div>
-        <div className="min-w-0">
-          <div className="text-2xl leading-none font-bold tabular-nums">{value}</div>
-          <div className="text-muted-foreground truncate text-xs">{label}</div>
-          {sub && <div className="text-muted-foreground truncate text-[11px]">{sub}</div>}
-        </div>
-      </CardContent>
-    </Card>
-  );
+function beep() {
+  try {
+    const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.connect(g);
+    g.connect(ctx.destination);
+    o.frequency.value = 880;
+    g.gain.value = 0.07;
+    o.start();
+    o.stop(ctx.currentTime + 0.18);
+  } catch {
+    /* autoplay policy etc. — best-effort */
+  }
 }
 
 export default function C2Page() {
   const [listeners, setListeners] = React.useState<C2Listener[]>([]);
   const [sessions, setSessions] = React.useState<C2Session[]>([]);
-  const [recentTasks, setRecentTasks] = React.useState<C2Task[]>([]);
   const [events, setEvents] = React.useState<C2Event[]>([]);
   const [loading, setLoading] = React.useState(true);
+  const [soundOn, setSoundOn] = React.useState(false);
+
+  // open session tabs — all stay mounted so terminal/file state survives
+  const [openTabs, setOpenTabs] = React.useState<string[]>([]);
+  const [activeTab, setActiveTab] = React.useState("");
 
   const [createOpen, setCreateOpen] = React.useState(false);
+  const [listenersOpen, setListenersOpen] = React.useState(false);
+  const [payloadOpen, setPayloadOpen] = React.useState(false);
   const [form, setForm] = React.useState({
     name: "",
     type: "http_beacon",
@@ -149,14 +145,16 @@ export default function C2Page() {
   const [genCmd, setGenCmd] = React.useState("");
   const [genBusy, setGenBusy] = React.useState(false);
 
-  const [workbench, setWorkbench] = React.useState<C2Session | null>(null);
-
-  // session detail (note / sleep) state
+  // session detail (note / sleep)
   const [detailFor, setDetailFor] = React.useState<C2Session | null>(null);
   const [noteDraft, setNoteDraft] = React.useState("");
   const [noteSaving, setNoteSaving] = React.useState(false);
   const [sleepDraft, setSleepDraft] = React.useState("5");
   const [jitterDraft, setJitterDraft] = React.useState("0");
+
+  const [eventsOpen, setEventsOpen] = React.useState(false);
+  const seenIds = React.useRef<Set<string>>(new Set());
+  const [flashIds, setFlashIds] = React.useState<Set<string>>(new Set());
 
   const refresh = React.useCallback(() => {
     api
@@ -167,13 +165,10 @@ export default function C2Page() {
       .c2Sessions()
       .then((r) => setSessions(r.sessions))
       .catch(() => undefined);
-    api
-      .c2Tasks("", 100)
-      .then((r) => setRecentTasks(r.tasks))
-      .catch(() => undefined);
   }, []);
 
   React.useEffect(() => {
+    setSoundOn(localStorage.getItem(SOUND_KEY) === "1");
     refresh();
     api
       .c2Events(50)
@@ -184,18 +179,75 @@ export default function C2Page() {
     return () => window.clearInterval(timer);
   }, [refresh]);
 
+  // SSE feed + new-session notify (sound + desktop notification)
   React.useEffect(() => {
     const es = new EventSource(sseUrl("/api/c2/events/stream"));
     es.onmessage = (ev) => {
+      let e: C2Event;
       try {
-        const e = JSON.parse(ev.data) as C2Event;
-        setEvents((cur) => [e, ...cur].slice(0, 300));
+        e = JSON.parse(ev.data) as C2Event;
       } catch {
-        /* keep-alive comments land here */
+        return; // keep-alive comments land here
+      }
+      setEvents((cur) => [e, ...cur].slice(0, 300));
+      if (e.level === "critical" && e.category === "session" && e.sessionId) {
+        if (localStorage.getItem(SOUND_KEY) === "1") beep();
+        try {
+          if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+            new Notification(t("C2 session online"), { body: e.message });
+          }
+        } catch {
+          /* notifications unavailable */
+        }
       }
     };
     return () => es.close();
   }, []);
+
+  // flash freshly-appeared sessions in the sidebar
+  React.useEffect(() => {
+    const fresh = sessions.filter((s) => !seenIds.current.has(s.id));
+    if (fresh.length === 0) return;
+    for (const s of sessions) seenIds.current.add(s.id);
+    const ids = new Set(fresh.map((s) => s.id));
+    setFlashIds((cur) => new Set([...cur, ...ids]));
+    const timer = window.setTimeout(() => {
+      setFlashIds((cur) => {
+        const next = new Set(cur);
+        for (const id of ids) next.delete(id);
+        return next;
+      });
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [sessions]);
+
+  const toggleSound = () => {
+    const next = !soundOn;
+    setSoundOn(next);
+    localStorage.setItem(SOUND_KEY, next ? "1" : "0");
+    if (next) {
+      beep();
+      try {
+        if (typeof Notification !== "undefined" && Notification.permission === "default") {
+          void Notification.requestPermission();
+        }
+      } catch {
+        /* unavailable */
+      }
+    }
+  };
+
+  // ---- session ops ----
+
+  const openTab = (id: string) => {
+    setOpenTabs((cur) => (cur.includes(id) ? cur : [...cur, id]));
+    setActiveTab(id);
+  };
+
+  const closeTab = (id: string) => {
+    setOpenTabs((cur) => cur.filter((x) => x !== id));
+    setActiveTab((cur) => (cur === id ? "" : cur));
+  };
 
   const openDetail = (s: C2Session) => {
     setDetailFor(s);
@@ -251,7 +303,8 @@ export default function C2Page() {
       .c2SessionDelete(s.id)
       .then(() => {
         toast.success(t("Deleted"));
-        if (workbench?.id === s.id) setWorkbench(null);
+        closeTab(s.id);
+        seenIds.current.delete(s.id);
         refresh();
       })
       .catch((e) => toast.error(t("Delete failed: {error}", { error: (e as Error).message })));
@@ -268,14 +321,7 @@ export default function C2Page() {
       .catch((e) => toast.error(t("Operation failed: {error}", { error: (e as Error).message })));
   };
 
-  const activeSessions = sessions.filter((s) => s.status === "active");
-  const offlineSessions = sessions.length - activeSessions.length;
-  const runningListeners = listeners.filter((l) => l.running);
-  const todayStr = new Date().toDateString();
-  const todayTasks = recentTasks.filter((x) => new Date(x.createdAt).toDateString() === todayStr).length;
-  const todayOK = recentTasks.filter(
-    (x) => new Date(x.createdAt).toDateString() === todayStr && x.status === "success",
-  ).length;
+  // ---- listener ops ----
 
   const doCreate = () => {
     const port = Number.parseInt(form.port, 10);
@@ -310,8 +356,7 @@ export default function C2Page() {
   };
 
   const deleteListener = (l: C2Listener) => {
-    if (!window.confirm(t('Delete listener "{name}"? Its sessions and tasks are removed too.', { name: l.name })))
-      return;
+    if (!window.confirm(t('Delete listener "{name}"? Its sessions and tasks are removed too.', { name: l.name }))) return;
     api
       .c2DeleteListener(l.id)
       .then(() => {
@@ -343,11 +388,88 @@ export default function C2Page() {
       .catch(() => toast.error(t("Copy failed")));
   };
 
-  const beaconListeners = listeners.filter((l) => l.type !== "tcp_reverse");
-  const tcpListeners = listeners.filter((l) => l.type === "tcp_reverse");
+  const activeSessions = sessions.filter((s) => s.status === "active");
+  const offlineSessions = sessions.filter((s) => s.status !== "active");
+  const runningListeners = listeners.filter((l) => l.running);
+  const byId = React.useMemo(() => new Map(sessions.map((s) => [s.id, s])), [sessions]);
 
-  const eventRow = (e: C2Event) => (
-    <div key={e.id} className="flex items-start gap-2 rounded px-2 py-1 hover:bg-accent">
+  const sidebarItem = (s: C2Session) => {
+    const isActive = activeTab === s.id;
+    return (
+      <div
+        key={s.id}
+        className={cn(
+          "group flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 hover:bg-accent",
+          isActive && "bg-accent",
+          flashIds.has(s.id) && "animate-pulse",
+        )}
+        onClick={() => openTab(s.id)}
+        title={s.note || s.id}
+      >
+        <MonitorSmartphoneIcon
+          className={cn("size-3.5 shrink-0", s.status === "active" ? "text-emerald-500" : "text-muted-foreground")}
+        />
+        <div className="min-w-0 flex-1">
+          <div className="truncate font-mono text-xs">
+            {s.username}@{s.hostname}
+          </div>
+          <div className="text-muted-foreground truncate font-mono text-[10px]">
+            {s.internalIp} · {fmtTime(s.lastCheckIn)}
+          </div>
+        </div>
+        <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
+          <button
+            type="button"
+            className="text-muted-foreground hover:text-foreground"
+            title={t("Details")}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              openDetail(s);
+            }}
+          >
+            <InfoIcon className="size-3.5" />
+          </button>
+          {s.status === "active" && (
+            <button
+              type="button"
+              className="text-muted-foreground hover:text-red-500"
+              title={t("Kill (tell implant to exit)")}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                killSession(s);
+              }}
+            >
+              <PowerIcon className="size-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            className="text-muted-foreground hover:text-red-500"
+            title={t("Delete")}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              deleteSession(s);
+            }}
+          >
+            <Trash2Icon className="size-3.5" />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const eventRow = (e: C2Event, compact = false) => (
+    <div
+      key={e.id}
+      className={cn(
+        "flex items-start gap-2 rounded px-2 py-1 hover:bg-accent",
+        e.sessionId && byId.has(e.sessionId) && "cursor-pointer",
+      )}
+      onClick={() => {
+        if (compact) setEventsOpen(true);
+        if (e.sessionId && byId.has(e.sessionId)) openTab(e.sessionId);
+      }}
+    >
       <span className="text-muted-foreground w-32 shrink-0 font-mono text-[11px]">{fmtTime(e.createdAt)}</span>
       <span
         className={cn(
@@ -363,21 +485,38 @@ export default function C2Page() {
     </div>
   );
 
+  const latestEvent = events[0];
+
   return (
-    <div className="flex flex-col gap-4">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-sm font-medium">
+    <div className="flex h-[calc(100vh-10rem)] min-h-[540px] flex-col gap-3">
+      {/* ---- toolbar ---- */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-3 text-sm font-medium">
           <CrosshairIcon className="text-muted-foreground size-4" />
           {t("C2 Console")}
-          <span className="text-muted-foreground font-normal">
-            · {runningListeners.length}/{listeners.length} {t("listeners")} · {activeSessions.length}/
-            {sessions.length} {t("online")}
+          <span className="text-muted-foreground font-normal text-xs tabular-nums">
+            {t("Online")} {activeSessions.length} · {t("listeners")} {runningListeners.length}/{listeners.length} ·{" "}
+            {t("open tabs")} {openTabs.length}
           </span>
         </div>
         <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => setPayloadOpen(true)}>
+            <TerminalIcon className="size-3.5" /> {t("Generate payload")}
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => setListenersOpen(true)}>
+            <ListIcon className="size-3.5" /> {t("Listeners")}
+          </Button>
           <Button size="sm" onClick={() => setCreateOpen(true)}>
             <PlusIcon /> {t("New Listener")}
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-8"
+            onClick={toggleSound}
+            title={soundOn ? t("Mute new-session alerts") : t("Enable new-session alerts")}
+          >
+            {soundOn ? <Volume2Icon className="size-4" /> : <VolumeXIcon className="size-4" />}
           </Button>
           <Button variant="ghost" size="icon" className="size-8" onClick={refresh} title={t("Refresh")}>
             <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} />
@@ -385,375 +524,153 @@ export default function C2Page() {
         </div>
       </div>
 
-      <Tabs defaultValue="dashboard" className="gap-4">
-        <TabsList>
-          <TabsTrigger value="dashboard">{t("Dashboard")}</TabsTrigger>
-          <TabsTrigger value="sessions">
-            {t("Sessions")}
-            {activeSessions.length > 0 && (
-              <span className="ml-1.5 rounded-full bg-emerald-500/15 px-1.5 text-[11px] text-emerald-600 tabular-nums dark:text-emerald-400">
-                {activeSessions.length}
+      {/* ---- body: sidebar + workspace ---- */}
+      <div className="flex min-h-0 flex-1 gap-3">
+        {/* sidebar */}
+        <Card className="flex w-64 shrink-0 flex-col">
+          <CardContent className="flex min-h-0 flex-1 flex-col p-0">
+            <div className="flex items-center justify-between border-b px-3 py-2">
+              <span className="text-xs font-medium">
+                {t("Online")} ({activeSessions.length})
               </span>
-            )}
-          </TabsTrigger>
-          <TabsTrigger value="payloads">{t("Payload Generation")}</TabsTrigger>
-          <TabsTrigger value="listeners">{t("Listeners")}</TabsTrigger>
-          <TabsTrigger value="events">{t("Events")}</TabsTrigger>
-        </TabsList>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto p-1">
+              {activeSessions.length === 0 && (
+                <div className="text-muted-foreground p-3 text-center text-xs">
+                  {loading ? t("Loading…") : t("No sessions — run a payload on the target and it will check in here")}
+                </div>
+              )}
+              {activeSessions.map(sidebarItem)}
+            </div>
+            <div className="flex items-center justify-between border-b border-t px-3 py-2">
+              <span className="text-xs font-medium">
+                {t("Offline")} ({offlineSessions.length})
+              </span>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-6 px-1.5 text-[11px]"
+                disabled={offlineSessions.length === 0}
+                onClick={pruneSessions}
+              >
+                <Trash2Icon className="size-3" /> {t("Clean")}
+              </Button>
+            </div>
+            <div className="max-h-52 overflow-y-auto p-1">{offlineSessions.map(sidebarItem)}</div>
+          </CardContent>
+        </Card>
 
-        {/* ---- dashboard ---- */}
-        <TabsContent value="dashboard" className="mt-0 flex flex-col gap-4">
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <StatCard
-              icon={<MonitorIcon className="size-5" />}
-              value={`${activeSessions.length}`}
-              label={t("Online sessions")}
-              sub={`${sessions.length} ${t("total")}`}
-            />
-            <StatCard
-              icon={<ActivityIcon className="size-5" />}
-              value={`${runningListeners.length}`}
-              label={t("Running listeners")}
-              sub={`${listeners.length} ${t("total")}`}
-            />
-            <StatCard
-              icon={<ListChecksIcon className="size-5" />}
-              value={`${todayTasks}`}
-              label={t("Tasks today")}
-              sub={`${todayOK} ${t("succeeded")}`}
-            />
-            <StatCard
-              icon={<CpuIcon className="size-5" />}
-              value={recentTasks.length ? `${Math.round((todayOK / Math.max(todayTasks, 1)) * 100)}%` : "—"}
-              label={t("Today's task success rate")}
-            />
-          </div>
-          <div className="grid gap-4 lg:grid-cols-2">
-            <Card>
-              <CardContent className="p-0">
-                <div className="border-b px-4 py-2 text-sm font-medium">{t("Latest sessions")}</div>
-                <div className="max-h-72 overflow-y-auto p-2">
-                  {sessions.length === 0 && (
-                    <div className="text-muted-foreground p-4 text-center text-sm">{t("No sessions yet")}</div>
-                  )}
-                  {sessions.slice(0, 10).map((s) => (
-                    <div key={s.id} className="flex items-center gap-2 rounded px-2 py-1.5 text-xs hover:bg-accent">
-                      <span className="min-w-0 flex-1 truncate font-mono">
-                        {s.username}@{s.hostname}
-                      </span>
-                      <span className="text-muted-foreground shrink-0 font-mono text-[11px]">{s.internalIp}</span>
-                      {statusBadge(s.status)}
-                    </div>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-0">
-                <div className="border-b px-4 py-2 text-sm font-medium">{t("Live Events")}</div>
-                <div className="max-h-72 overflow-y-auto p-2 font-mono text-xs">
-                  {events.length === 0 && (
-                    <div className="text-muted-foreground p-4 text-center">{t("No events yet")}</div>
-                  )}
-                  {events.slice(0, 20).map(eventRow)}
-                </div>
-              </CardContent>
-            </Card>
-          </div>
-        </TabsContent>
-
-        {/* ---- sessions ---- */}
-        <TabsContent value="sessions" className="mt-0">
-          <Card>
-            <CardContent className="p-0">
-              <div className="flex items-center justify-between border-b px-4 py-2">
-                <span className="text-sm font-medium">{t("Sessions")}</span>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-7 text-xs"
-                  disabled={offlineSessions === 0}
-                  onClick={pruneSessions}
-                >
-                  <Trash2Icon className="size-3.5" /> {t("Clean offline ({count})", { count: offlineSessions })}
-                </Button>
-              </div>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>{t("Session")}</TableHead>
-                    <TableHead className="w-28">{t("OS / Arch")}</TableHead>
-                    <TableHead className="w-32">{t("Internal IP")}</TableHead>
-                    <TableHead className="max-w-44">{t("Main business note")}</TableHead>
-                    <TableHead className="w-24">{t("Status")}</TableHead>
-                    <TableHead className="w-40">{t("Last Check-in")}</TableHead>
-                    <TableHead className="w-44 text-right">{t("Actions")}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {sessions.length === 0 && (
-                    <TableRow>
-                      <TableCell colSpan={7} className="text-muted-foreground py-10 text-center text-sm">
-                        {loading
-                          ? t("Loading…")
-                          : t("No sessions — run a payload on the target and it will check in here")}
-                      </TableCell>
-                    </TableRow>
-                  )}
-                  {sessions.map((s) => (
-                    <TableRow
-                      key={s.id}
-                      className={s.status === "active" ? "cursor-pointer" : ""}
-                      onClick={() => s.status === "active" && setWorkbench(s)}
-                    >
-                      <TableCell>
-                        <div className="font-mono text-sm">
-                          {s.username}@{s.hostname}
-                          {s.isAdmin && <span className="ml-2 text-xs text-amber-600">admin</span>}
-                        </div>
-                        <div className="text-muted-foreground font-mono text-[11px]">{s.id}</div>
-                      </TableCell>
-                      <TableCell className="text-muted-foreground font-mono text-xs">
-                        {s.os}/{s.arch}
-                      </TableCell>
-                      <TableCell className="text-muted-foreground font-mono text-xs">{s.internalIp}</TableCell>
-                      <TableCell className="max-w-44 truncate text-xs" title={s.note || undefined}>
-                        {s.note || <span className="text-muted-foreground">—</span>}
-                      </TableCell>
-                      <TableCell>{statusBadge(s.status)}</TableCell>
-                      <TableCell className="text-muted-foreground text-xs">{fmtTime(s.lastCheckIn)}</TableCell>
-                      <TableCell>
-                        <div className="flex items-center justify-end gap-1">
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="size-7"
-                            title={t("Details")}
-                            onClick={(ev) => {
-                              ev.stopPropagation();
-                              openDetail(s);
-                            }}
-                          >
-                            <InfoIcon className="size-3.5" />
-                          </Button>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            className="h-7 text-xs"
-                            disabled={s.status !== "active"}
-                            onClick={(ev) => {
-                              ev.stopPropagation();
-                              setWorkbench(s);
-                            }}
-                          >
-                            <TerminalIcon className="size-3.5" /> {t("Console")}
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="text-destructive size-7"
-                            title={t("Kill (tell implant to exit)")}
-                            disabled={s.status !== "active"}
-                            onClick={(ev) => {
-                              ev.stopPropagation();
-                              killSession(s);
-                            }}
-                          >
-                            <PowerIcon className="size-3.5" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="text-destructive size-7"
-                            title={t("Delete")}
-                            onClick={(ev) => {
-                              ev.stopPropagation();
-                              deleteSession(s);
-                            }}
-                          >
-                            <Trash2Icon className="size-3.5" />
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        {/* ---- payload generation ---- */}
-        <TabsContent value="payloads" className="mt-0">
-          <div className="grid gap-4 lg:grid-cols-2">
-            <Card>
-              <CardContent className="flex flex-col gap-4 p-4">
-                <div className="space-y-1.5">
-                  <Label className="text-xs">{t("Listener")}</Label>
-                  <Select
-                    value={genListener}
-                    onValueChange={(v) => {
-                      setGenListener(v);
-                      const l = listeners.find((x) => x.id === v);
-                      if (l && (l.type === "http_beacon" || l.type === "https_beacon")) {
-                        setGenKind("curl_http");
-                      } else if (l) {
-                        setGenKind("bash");
-                      }
-                    }}
-                  >
-                    <SelectTrigger className="w-full">
-                      <SelectValue placeholder={t("Pick a listener")} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {listeners.map((l) => (
-                        <SelectItem key={l.id} value={l.id}>
-                          {l.name} · {l.type} :{l.bindPort}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1.5">
-                    <Label className="text-xs">{t("Flavor")}</Label>
-                    <Select value={genKind} onValueChange={setGenKind}>
-                      <SelectTrigger className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="curl_http">curl_http</SelectItem>
-                        <SelectItem value="bash">bash</SelectItem>
-                        <SelectItem value="nc">nc</SelectItem>
-                        <SelectItem value="nc_mkfifo">nc_mkfifo</SelectItem>
-                        <SelectItem value="python">python</SelectItem>
-                        <SelectItem value="perl">perl</SelectItem>
-                        <SelectItem value="powershell">powershell</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label className="text-xs">{t("Callback Host")}</Label>
-                    <Input
-                      value={genHost}
-                      onChange={(e) => setGenHost(e.target.value)}
-                      placeholder={t("auto (listener default)")}
-                    />
-                  </div>
-                </div>
-                <Button onClick={doGenerate} disabled={!genListener || genBusy}>
-                  {genBusy ? t("Generating…") : t("Generate")}
-                </Button>
-                <p className="text-muted-foreground text-xs">
+        {/* workspace */}
+        <Card className="flex min-w-0 flex-1 flex-col">
+          <CardContent className="flex min-h-0 flex-1 flex-col p-0">
+            {openTabs.length === 0 ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+                <ActivityIcon className="text-muted-foreground size-10" />
+                <p className="text-muted-foreground max-w-md text-sm">
                   {t(
-                    "Run the generated single line on the (authorized) target; the session appears in the Sessions tab within seconds. curl_http rides the CDN-fronted URL and never exposes this server's IP.",
+                    "Pick a session on the left to open its workbench (terminal / files / processes). Several sessions can be open at once — each keeps its own state.",
                   )}
                 </p>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="flex h-full flex-col gap-3 p-4">
-                <Label className="text-xs">{t("One-liner")}</Label>
-                <div className="bg-muted flex-1 overflow-y-auto rounded p-3 font-mono text-[11px] break-all whitespace-pre-wrap">
-                  {genCmd || t("The generated payload appears here…")}
-                </div>
-                <div className="flex gap-2">
-                  <Button variant="outline" onClick={copyGen} disabled={!genCmd}>
-                    <CopyIcon /> {t("Copy")}
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
-          </div>
-          <p className="text-muted-foreground mt-2 text-xs">
-            {t(
-              "http_beacon listeners take curl_http; tcp_reverse listeners take the shell flavors (bash/nc/python/perl/powershell).",
-            )}
-            {beaconListeners.length === 0 && tcpListeners.length === 0 && ` ${t("Create a listener first.")}`}
-          </p>
-        </TabsContent>
-
-        {/* ---- listeners ---- */}
-        <TabsContent value="listeners" className="mt-0">
-          <Card>
-            <CardContent className="p-0">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>{t("Listener")}</TableHead>
-                    <TableHead className="w-32">{t("Type")}</TableHead>
-                    <TableHead className="w-24">{t("Bind")}</TableHead>
-                    <TableHead className="w-24">{t("Status")}</TableHead>
-                    <TableHead className="w-44 text-right">{t("Actions")}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {listeners.length === 0 && (
-                    <TableRow>
-                      <TableCell colSpan={5} className="text-muted-foreground py-10 text-center text-sm">
-                        {loading ? t("Loading…") : t("No listeners yet — create one to receive callbacks")}
-                      </TableCell>
-                    </TableRow>
-                  )}
-                  {listeners.map((l) => (
-                    <TableRow key={l.id}>
-                      <TableCell>
-                        <div className="font-mono text-sm">{l.name}</div>
-                        <div className="text-muted-foreground text-xs">
-                          {fmtTime(l.createdAt)}
-                          {l.lastError ? ` · ${l.lastError}` : ""}
-                        </div>
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">{l.type}</TableCell>
-                      <TableCell className="text-muted-foreground font-mono text-xs">:{l.bindPort}</TableCell>
-                      <TableCell>{statusBadge(l.running ? "running" : l.status)}</TableCell>
-                      <TableCell>
-                        <div className="flex items-center justify-end gap-1">
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="size-7"
-                            title={l.running ? t("Stop") : t("Start")}
-                            onClick={() => toggleListener(l)}
-                          >
-                            {l.running ? <SquareIcon className="size-3.5" /> : <PlayIcon className="size-3.5" />}
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="text-destructive size-7"
-                            title={t("Delete")}
-                            onClick={() => deleteListener(l)}
-                          >
-                            <Trash2Icon className="size-3.5" />
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        {/* ---- events ---- */}
-        <TabsContent value="events" className="mt-0">
-          <Card>
-            <CardContent className="p-0">
-              <div className="border-b px-4 py-2 text-sm font-medium">{t("Live Events")}</div>
-              <div className="max-h-[32rem] overflow-y-auto p-2 font-mono text-xs">
-                {events.length === 0 && (
-                  <div className="text-muted-foreground p-4 text-center">{t("No events yet")}</div>
-                )}
-                {events.map(eventRow)}
+                <Button variant="outline" size="sm" onClick={() => setPayloadOpen(true)}>
+                  <TerminalIcon className="size-3.5" /> {t("Generate payload")}
+                </Button>
               </div>
-            </CardContent>
-          </Card>
-        </TabsContent>
-      </Tabs>
+            ) : (
+              <>
+                <div className="flex items-stretch overflow-x-auto border-b">
+                  {openTabs.map((id) => {
+                    const s = byId.get(id);
+                    if (!s) return null;
+                    const isActive = activeTab === id;
+                    return (
+                      <button
+                        type="button"
+                        key={id}
+                        onClick={() => setActiveTab(id)}
+                        className={cn(
+                          "flex shrink-0 items-center gap-2 border-r px-3 py-2 font-mono text-xs",
+                          isActive ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent/50",
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            "size-1.5 rounded-full",
+                            s.status === "active" ? "bg-emerald-500" : "bg-red-500",
+                          )}
+                        />
+                        {s.username}@{s.hostname}
+                        <span
+                          className="hover:bg-accent rounded p-0.5 hover:text-foreground"
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            closeTab(id);
+                          }}
+                        >
+                          <XIcon className="size-3" />
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="min-h-0 flex-1">
+                  {openTabs.map((id) => {
+                    const s = byId.get(id);
+                    if (!s) return null;
+                    return (
+                      <div key={id} className="h-full" hidden={activeTab !== id}>
+                        <SessionWorkbench session={s} />
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </CardContent>
+        </Card>
+      </div>
 
-      {/* New listener dialog */}
+      {/* ---- bottom event bar ---- */}
+      <Card className="shrink-0">
+        <CardContent className="p-0">
+          <div
+            className="flex cursor-pointer items-center gap-2 px-3 py-1.5 text-xs hover:bg-accent"
+            onClick={() => setEventsOpen((o) => !o)}
+          >
+            <span className="text-muted-foreground shrink-0 font-medium">{t("Events")}</span>
+            {latestEvent ? (
+              <>
+                <span
+                  className={cn(
+                    "shrink-0 font-mono",
+                    latestEvent.level === "critical" && "text-red-500",
+                    latestEvent.level === "warn" && "text-amber-500",
+                    latestEvent.level === "info" && "text-sky-500",
+                  )}
+                >
+                  [{latestEvent.category}]
+                </span>
+                <span className="text-muted-foreground min-w-0 flex-1 truncate font-mono">{latestEvent.message}</span>
+                <span className="text-muted-foreground shrink-0 font-mono text-[10px]">
+                  {fmtTime(latestEvent.createdAt)}
+                </span>
+              </>
+            ) : (
+              <span className="text-muted-foreground">{t("No events yet")}</span>
+            )}
+            {eventsOpen ? <ChevronDownIcon className="size-3.5" /> : <ChevronUpIcon className="size-3.5" />}
+          </div>
+          {eventsOpen && (
+            <div className="max-h-56 overflow-y-auto border-t p-1 font-mono text-xs">
+              {events.length === 0 && (
+                <div className="text-muted-foreground p-3 text-center">{t("No events yet")}</div>
+              )}
+              {events.map((e) => eventRow(e))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* ---- new listener dialog ---- */}
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
@@ -840,7 +757,159 @@ export default function C2Page() {
         </DialogContent>
       </Dialog>
 
-      {/* session detail (note / sleep) */}
+      {/* ---- listeners management dialog ---- */}
+      <Dialog open={listenersOpen} onOpenChange={setListenersOpen}>
+        <DialogContent className="sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{t("Listeners")}</DialogTitle>
+          </DialogHeader>
+          <div className="max-h-[60vh] overflow-y-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="text-muted-foreground border-b text-left">
+                  <th className="py-2 pr-2 font-medium">{t("Listener")}</th>
+                  <th className="w-28 py-2 pr-2 font-medium">{t("Type")}</th>
+                  <th className="w-20 py-2 pr-2 font-medium">{t("Bind")}</th>
+                  <th className="w-24 py-2 pr-2 font-medium">{t("Status")}</th>
+                  <th className="w-24 py-2 text-right font-medium">{t("Actions")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {listeners.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="text-muted-foreground py-8 text-center">
+                      {t("No listeners yet — create one to receive callbacks")}
+                    </td>
+                  </tr>
+                )}
+                {listeners.map((l) => (
+                  <tr key={l.id} className="border-b last:border-0">
+                    <td className="py-2 pr-2 font-mono">
+                      {l.name}
+                      {l.lastError ? (
+                        <div className="text-muted-foreground truncate text-[10px]">{l.lastError}</div>
+                      ) : null}
+                    </td>
+                    <td className="py-2 pr-2 font-mono">{l.type}</td>
+                    <td className="text-muted-foreground py-2 pr-2 font-mono">:{l.bindPort}</td>
+                    <td className="py-2 pr-2">{statusBadge(l.running ? "running" : l.status)}</td>
+                    <td className="py-2">
+                      <div className="flex justify-end gap-1">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="size-7"
+                          title={l.running ? t("Stop") : t("Start")}
+                          onClick={() => toggleListener(l)}
+                        >
+                          {l.running ? <SquareIcon className="size-3.5" /> : <PlayIcon className="size-3.5" />}
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="text-destructive size-7"
+                          title={t("Delete")}
+                          onClick={() => deleteListener(l)}
+                        >
+                          <Trash2Icon className="size-3.5" />
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* ---- payload generation dialog ---- */}
+      <Dialog open={payloadOpen} onOpenChange={setPayloadOpen}>
+        <DialogContent className="sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{t("Payload Generation")}</DialogTitle>
+          </DialogHeader>
+          <div className="flex flex-col gap-4">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label className="text-xs">{t("Listener")}</Label>
+                <Select
+                  value={genListener}
+                  onValueChange={(v) => {
+                    setGenListener(v);
+                    const l = listeners.find((x) => x.id === v);
+                    if (l && (l.type === "http_beacon" || l.type === "https_beacon")) {
+                      setGenKind("curl_http");
+                    } else if (l) {
+                      setGenKind("bash");
+                    }
+                  }}
+                >
+                  <SelectTrigger className="w-full">
+                    <SelectValue placeholder={t("Pick a listener")} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {listeners.map((l) => (
+                      <SelectItem key={l.id} value={l.id}>
+                        {l.name} · {l.type} :{l.bindPort}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs">{t("Flavor")}</Label>
+                <Select value={genKind} onValueChange={setGenKind}>
+                  <SelectTrigger className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="curl_http">curl_http</SelectItem>
+                    <SelectItem value="bash">bash</SelectItem>
+                    <SelectItem value="nc">nc</SelectItem>
+                    <SelectItem value="nc_mkfifo">nc_mkfifo</SelectItem>
+                    <SelectItem value="python">python</SelectItem>
+                    <SelectItem value="perl">perl</SelectItem>
+                    <SelectItem value="powershell">powershell</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs">{t("Callback Host")}</Label>
+              <Input
+                value={genHost}
+                onChange={(e) => setGenHost(e.target.value)}
+                placeholder={t("auto (listener default)")}
+              />
+            </div>
+            <Button onClick={doGenerate} disabled={!genListener || genBusy}>
+              {genBusy ? t("Generating…") : t("Generate")}
+            </Button>
+            <div className="space-y-1.5">
+              <Label className="text-xs">{t("One-liner")}</Label>
+              <div className="bg-muted max-h-56 overflow-y-auto rounded p-3 font-mono text-[11px] break-all whitespace-pre-wrap">
+                {genCmd || t("The generated payload appears here…")}
+              </div>
+            </div>
+            <p className="text-muted-foreground text-xs">
+              {t(
+                "Run the generated single line on the (authorized) target; the session appears on the left within seconds. curl_http rides the CDN-fronted URL and never exposes this server's IP.",
+              )}
+            </p>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={copyGen} disabled={!genCmd}>
+              <CopyIcon /> {t("Copy")}
+            </Button>
+            <Button variant="outline" onClick={() => setPayloadOpen(false)}>
+              {t("Close")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ---- session detail sheet ---- */}
       <Sheet open={detailFor !== null} onOpenChange={(o) => !o && setDetailFor(null)}>
         <SheetContent side="right" className="flex w-full flex-col gap-0 overflow-y-auto p-0 sm:max-w-md">
           {detailFor && (
@@ -933,28 +1002,6 @@ export default function C2Page() {
                     </Button>
                   </div>
                 </div>
-              </div>
-            </>
-          )}
-        </SheetContent>
-      </Sheet>
-
-      {/* session workbench */}
-      <Sheet open={workbench !== null} onOpenChange={(o) => !o && setWorkbench(null)}>
-        <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 sm:max-w-3xl">
-          {workbench && (
-            <>
-              <SheetHeader className="border-b p-4">
-                <SheetTitle className="flex items-center gap-2 truncate font-mono text-sm">
-                  <TerminalIcon className="size-4 shrink-0" />
-                  {workbench.username}@{workbench.hostname}
-                  <span className="text-muted-foreground text-xs">
-                    ({workbench.os}/{workbench.arch} · {workbench.internalIp})
-                  </span>
-                </SheetTitle>
-              </SheetHeader>
-              <div className="min-h-0 flex-1">
-                <SessionWorkbench session={workbench} />
               </div>
             </>
           )}
