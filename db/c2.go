@@ -676,3 +676,40 @@ SELECT (session_token = $3)
 	}
 	return ok, err
 }
+
+// UpdateC2SessionNote stores the operator's note for a session (its main
+// business, owner, engagement context — free text).
+func (d *DB) UpdateC2SessionNote(id, note string) error {
+	_, err := d.Exec(`UPDATE c2_sessions SET note=$2 WHERE id=$1`, id, note)
+	return err
+}
+
+// UpdateC2SessionInfo backfills collected host identity fields. Empty values
+// keep the stored one (COALESCE-style per column).
+func (d *DB) UpdateC2SessionInfo(id, username, hostname, osName, arch, externalIP string) error {
+	_, err := d.Exec(`
+UPDATE c2_sessions
+   SET username = CASE WHEN $2 = '' THEN username ELSE $2 END,
+       hostname = CASE WHEN $3 = '' THEN hostname ELSE $3 END,
+       os       = CASE WHEN $4 = '' OR os <> 'unknown' THEN os ELSE $4 END,
+       arch     = CASE WHEN $5 = '' OR arch <> 'unknown' THEN arch ELSE $5 END,
+       external_ip = CASE WHEN $6 = '' THEN external_ip ELSE $6 END
+ WHERE id = $1`, id, username, hostname, osName, arch, externalIP)
+	return err
+}
+
+// DeleteC2Session removes one session; its tasks cascade.
+func (d *DB) DeleteC2Session(id string) error {
+	_, err := d.Exec(`DELETE FROM c2_sessions WHERE id=$1`, id)
+	return err
+}
+
+// PruneC2DeadSessions removes every dead/killed session; returns rows removed.
+func (d *DB) PruneC2DeadSessions() (int64, error) {
+	res, err := d.Exec(`DELETE FROM c2_sessions WHERE status IN ('dead','killed')`)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}

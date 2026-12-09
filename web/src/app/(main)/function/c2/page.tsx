@@ -11,10 +11,12 @@ import {
   CopyIcon,
   CrosshairIcon,
   CpuIcon,
+  InfoIcon,
   ListChecksIcon,
   MonitorIcon,
   PlayIcon,
   PlusIcon,
+  PowerIcon,
   RefreshCwIcon,
   SquareIcon,
   TerminalIcon,
@@ -56,6 +58,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { api, sseUrl } from "@/lib/api";
 import type { C2Event, C2Listener, C2Session, C2Task } from "@/lib/types";
@@ -148,6 +151,13 @@ export default function C2Page() {
 
   const [workbench, setWorkbench] = React.useState<C2Session | null>(null);
 
+  // session detail (note / sleep) state
+  const [detailFor, setDetailFor] = React.useState<C2Session | null>(null);
+  const [noteDraft, setNoteDraft] = React.useState("");
+  const [noteSaving, setNoteSaving] = React.useState(false);
+  const [sleepDraft, setSleepDraft] = React.useState("5");
+  const [jitterDraft, setJitterDraft] = React.useState("0");
+
   const refresh = React.useCallback(() => {
     api
       .c2Listeners()
@@ -187,7 +197,79 @@ export default function C2Page() {
     return () => es.close();
   }, []);
 
+  const openDetail = (s: C2Session) => {
+    setDetailFor(s);
+    setNoteDraft(s.note ?? "");
+    setSleepDraft(String(s.sleepSeconds || 5));
+    setJitterDraft(String(s.jitterPercent || 0));
+  };
+
+  const saveNote = () => {
+    if (!detailFor) return;
+    setNoteSaving(true);
+    api
+      .c2SessionNote(detailFor.id, noteDraft.trim())
+      .then(() => {
+        toast.success(t("Note saved"));
+        refresh();
+      })
+      .catch((e) => toast.error(t("Save failed: {error}", { error: (e as Error).message })))
+      .finally(() => setNoteSaving(false));
+  };
+
+  const saveSleep = () => {
+    if (!detailFor) return;
+    const sleep = Number.parseInt(sleepDraft, 10);
+    const jitter = Number.parseInt(jitterDraft, 10);
+    if (!Number.isFinite(sleep) || sleep < 1 || !Number.isFinite(jitter) || jitter < 0 || jitter > 100) {
+      toast.error(t("Sleep must be ≥1s and jitter 0-100"));
+      return;
+    }
+    api
+      .c2SessionSleep(detailFor.id, sleep, jitter)
+      .then(() => {
+        toast.success(t("Sleep updated — effective on the next check-in"));
+        refresh();
+      })
+      .catch((e) => toast.error(t("Update failed: {error}", { error: (e as Error).message })));
+  };
+
+  const killSession = (s: C2Session) => {
+    if (!window.confirm(t('Kill session "{id}"? The implant is told to exit.', { id: s.id }))) return;
+    api
+      .c2SessionKill(s.id)
+      .then(() => {
+        toast.success(t("Session killed"));
+        refresh();
+      })
+      .catch((e) => toast.error(t("Operation failed: {error}", { error: (e as Error).message })));
+  };
+
+  const deleteSession = (s: C2Session) => {
+    if (!window.confirm(t('Delete session "{id}" and its task history?', { id: s.id }))) return;
+    api
+      .c2SessionDelete(s.id)
+      .then(() => {
+        toast.success(t("Deleted"));
+        if (workbench?.id === s.id) setWorkbench(null);
+        refresh();
+      })
+      .catch((e) => toast.error(t("Delete failed: {error}", { error: (e as Error).message })));
+  };
+
+  const pruneSessions = () => {
+    if (!window.confirm(t("Remove all offline (dead/killed) sessions?"))) return;
+    api
+      .c2SessionsPrune()
+      .then((r) => {
+        toast.success(t("Removed {count} sessions", { count: r.removed }));
+        refresh();
+      })
+      .catch((e) => toast.error(t("Operation failed: {error}", { error: (e as Error).message })));
+  };
+
   const activeSessions = sessions.filter((s) => s.status === "active");
+  const offlineSessions = sessions.length - activeSessions.length;
   const runningListeners = listeners.filter((l) => l.running);
   const todayStr = new Date().toDateString();
   const todayTasks = recentTasks.filter((x) => new Date(x.createdAt).toDateString() === todayStr).length;
@@ -384,21 +466,34 @@ export default function C2Page() {
         <TabsContent value="sessions" className="mt-0">
           <Card>
             <CardContent className="p-0">
+              <div className="flex items-center justify-between border-b px-4 py-2">
+                <span className="text-sm font-medium">{t("Sessions")}</span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 text-xs"
+                  disabled={offlineSessions === 0}
+                  onClick={pruneSessions}
+                >
+                  <Trash2Icon className="size-3.5" /> {t("Clean offline ({count})", { count: offlineSessions })}
+                </Button>
+              </div>
               <Table>
                 <TableHeader>
                   <TableRow>
                     <TableHead>{t("Session")}</TableHead>
                     <TableHead className="w-28">{t("OS / Arch")}</TableHead>
                     <TableHead className="w-32">{t("Internal IP")}</TableHead>
+                    <TableHead className="max-w-44">{t("Main business note")}</TableHead>
                     <TableHead className="w-24">{t("Status")}</TableHead>
                     <TableHead className="w-40">{t("Last Check-in")}</TableHead>
-                    <TableHead className="w-24 text-right">{t("Console")}</TableHead>
+                    <TableHead className="w-44 text-right">{t("Actions")}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {sessions.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={6} className="text-muted-foreground py-10 text-center text-sm">
+                      <TableCell colSpan={7} className="text-muted-foreground py-10 text-center text-sm">
                         {loading
                           ? t("Loading…")
                           : t("No sessions — run a payload on the target and it will check in here")}
@@ -422,10 +517,25 @@ export default function C2Page() {
                         {s.os}/{s.arch}
                       </TableCell>
                       <TableCell className="text-muted-foreground font-mono text-xs">{s.internalIp}</TableCell>
+                      <TableCell className="max-w-44 truncate text-xs" title={s.note || undefined}>
+                        {s.note || <span className="text-muted-foreground">—</span>}
+                      </TableCell>
                       <TableCell>{statusBadge(s.status)}</TableCell>
                       <TableCell className="text-muted-foreground text-xs">{fmtTime(s.lastCheckIn)}</TableCell>
                       <TableCell>
-                        <div className="flex justify-end">
+                        <div className="flex items-center justify-end gap-1">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="size-7"
+                            title={t("Details")}
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              openDetail(s);
+                            }}
+                          >
+                            <InfoIcon className="size-3.5" />
+                          </Button>
                           <Button
                             variant="outline"
                             size="sm"
@@ -437,6 +547,31 @@ export default function C2Page() {
                             }}
                           >
                             <TerminalIcon className="size-3.5" /> {t("Console")}
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="text-destructive size-7"
+                            title={t("Kill (tell implant to exit)")}
+                            disabled={s.status !== "active"}
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              killSession(s);
+                            }}
+                          >
+                            <PowerIcon className="size-3.5" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="text-destructive size-7"
+                            title={t("Delete")}
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              deleteSession(s);
+                            }}
+                          >
+                            <Trash2Icon className="size-3.5" />
                           </Button>
                         </div>
                       </TableCell>
@@ -704,6 +839,105 @@ export default function C2Page() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* session detail (note / sleep) */}
+      <Sheet open={detailFor !== null} onOpenChange={(o) => !o && setDetailFor(null)}>
+        <SheetContent side="right" className="flex w-full flex-col gap-0 overflow-y-auto p-0 sm:max-w-md">
+          {detailFor && (
+            <>
+              <SheetHeader className="border-b p-4">
+                <SheetTitle className="flex items-center gap-2 truncate font-mono text-sm">
+                  <InfoIcon className="size-4 shrink-0" />
+                  {detailFor.username}@{detailFor.hostname}
+                </SheetTitle>
+                <span className="text-muted-foreground flex items-center gap-2 font-mono text-xs">
+                  {statusBadge(detailFor.status)} {detailFor.id}
+                </span>
+              </SheetHeader>
+              <div className="flex flex-col gap-4 p-4">
+                <div className="grid grid-cols-2 gap-x-4 gap-y-2 font-mono text-xs">
+                  <div>
+                    <div className="text-muted-foreground">{t("Listener")}</div>
+                    <div className="truncate">{detailFor.listenerId}</div>
+                  </div>
+                  <div>
+                    <div className="text-muted-foreground">{t("Implant UUID")}</div>
+                    <div className="truncate">{detailFor.implantUuid}</div>
+                  </div>
+                  <div>
+                    <div className="text-muted-foreground">{t("OS / Arch")}</div>
+                    <div>
+                      {detailFor.os}/{detailFor.arch}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-muted-foreground">PID</div>
+                    <div>{detailFor.pid || "—"}</div>
+                  </div>
+                  <div>
+                    <div className="text-muted-foreground">{t("Internal IP")}</div>
+                    <div>{detailFor.internalIp || "—"}</div>
+                  </div>
+                  <div>
+                    <div className="text-muted-foreground">{t("External IP")}</div>
+                    <div>{detailFor.externalIp || "—"}</div>
+                  </div>
+                  <div>
+                    <div className="text-muted-foreground">{t("First Seen")}</div>
+                    <div>{fmtTime(detailFor.firstSeenAt)}</div>
+                  </div>
+                  <div>
+                    <div className="text-muted-foreground">{t("Last Check-in")}</div>
+                    <div>{fmtTime(detailFor.lastCheckIn)}</div>
+                  </div>
+                  <div className="col-span-2">
+                    <div className="text-muted-foreground">{t("User Agent")}</div>
+                    <div className="truncate">{detailFor.userAgent || "—"}</div>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label className="text-xs">{t("Main business note")}</Label>
+                  <Textarea
+                    value={noteDraft}
+                    onChange={(e) => setNoteDraft(e.target.value)}
+                    placeholder={t("What this target mainly runs — e.g. order API, admin panel, CI runner")}
+                    className="min-h-20 text-xs"
+                  />
+                  <div className="flex justify-end">
+                    <Button size="sm" variant="outline" onClick={saveNote} disabled={noteSaving}>
+                      {noteSaving ? t("Saving…") : t("Save note")}
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label className="text-xs">{t("Beacon interval (HTTP sessions)")}</Label>
+                  <div className="flex items-end gap-2">
+                    <div className="flex-1">
+                      <Label className="text-muted-foreground text-[11px]">{t("Sleep (s)")}</Label>
+                      <Input type="number" min={1} value={sleepDraft} onChange={(e) => setSleepDraft(e.target.value)} />
+                    </div>
+                    <div className="flex-1">
+                      <Label className="text-muted-foreground text-[11px]">{t("Jitter (%)")}</Label>
+                      <Input
+                        type="number"
+                        min={0}
+                        max={100}
+                        value={jitterDraft}
+                        onChange={(e) => setJitterDraft(e.target.value)}
+                      />
+                    </div>
+                    <Button size="sm" variant="outline" onClick={saveSleep}>
+                      {t("Apply")}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+        </SheetContent>
+      </Sheet>
 
       {/* session workbench */}
       <Sheet open={workbench !== null} onOpenChange={(o) => !o && setWorkbench(null)}>

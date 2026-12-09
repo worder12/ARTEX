@@ -200,6 +200,9 @@ func (l *HTTPBeaconListener) handleCheckIn(w http.ResponseWriter, r *http.Reques
 	if strings.TrimSpace(req.InternalIP) == "" {
 		req.InternalIP = host
 	}
+	if strings.TrimSpace(req.ExternalIP) == "" {
+		req.ExternalIP = host // as seen by the server; a CDN/proxy in front means "edge IP"
+	}
 	if strings.TrimSpace(req.OS) == "" {
 		req.OS = "unknown"
 	}
@@ -256,6 +259,9 @@ func (l *HTTPBeaconListener) handleTasks(w http.ResponseWriter, r *http.Request)
 		l.disguisedReject(w)
 		return
 	}
+	// Any authenticated implant contact is a heartbeat: early beacons polled
+	// /tasks without re-checking in, and the watchdog reaped live sessions.
+	_ = l.manager.DB().TouchC2Session(sessionID, string(SessionActive), time.Now())
 	envelopes, err := l.manager.PopTasksForBeacon(sessionID, 10)
 	if err != nil {
 		http.Error(w, "pop tasks failed", http.StatusInternalServerError)

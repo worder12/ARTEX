@@ -43,6 +43,10 @@ type DBC2 interface {
 	SetC2SessionStatus(id, status string) error
 	SetC2SessionSleep(id string, sleepSeconds, jitterPercent int) error
 	TouchC2Session(id, status string, t time.Time) error
+	UpdateC2SessionNote(id, note string) error
+	UpdateC2SessionInfo(id, username, hostname, osName, arch, externalIP string) error
+	DeleteC2Session(id string) error
+	PruneC2DeadSessions() (int64, error)
 
 	CreateC2Task(t *db.C2Task) error
 	GetC2Task(id string) (*db.C2Task, error)
@@ -364,6 +368,7 @@ func (m *Manager) IngestCheckIn(listenerID string, req ImplantCheckInRequest) (*
 		ProcessName:   req.ProcessName,
 		IsAdmin:       req.IsAdmin,
 		InternalIP:    req.InternalIP,
+		ExternalIP:    req.ExternalIP,
 		UserAgent:     req.UserAgent,
 		SleepSeconds:  req.SleepSeconds,
 		JitterPercent: req.JitterPercent,
@@ -395,6 +400,7 @@ func (m *Manager) IngestCheckIn(listenerID string, req ImplantCheckInRequest) (*
 				"arch":        session.Arch,
 				"internal_ip": session.InternalIP,
 			})
+		m.collectSessionInfo(session.ID)
 	}
 	// Regular heartbeats write last_check_in only — one audit row per beat
 	// would drown both the table and the SSE stream.
@@ -402,12 +408,122 @@ func (m *Manager) IngestCheckIn(listenerID string, req ImplantCheckInRequest) (*
 }
 
 // MarkSessionDead flips a session to dead (watchdog / closed connection).
+// A session the operator killed stays killed — a lingering connection close
+// must not resurrect it as merely dead.
 func (m *Manager) MarkSessionDead(sessionID string) error {
+	if cur, err := m.dbb.GetC2Session(sessionID); err == nil && cur != nil && cur.Status == string(SessionKilled) {
+		return nil
+	}
 	if err := m.dbb.SetC2SessionStatus(sessionID, string(SessionDead)); err != nil {
 		return err
 	}
 	m.publishEvent("warn", "session", sessionID, "", "session offline (heartbeat timeout)", nil)
 	return nil
+}
+
+// sysinfoCommand is the marker-delimited collector run on first check-in. POSIX
+// only; on a Windows shell it just fails and the session keeps its check-in
+// values. Markers make the output trivially parseable.
+const sysinfoCommand = `echo C2SYS_U;id;echo C2SYS_H;hostname;echo C2SYS_O;uname -s;echo C2SYS_A;uname -m`
+
+// sysinfoSource tags auto-collected identity tasks.
+const sysinfoSource = "sysinfo"
+
+// collectSessionInfo queues the identity collector for a fresh session.
+func (m *Manager) collectSessionInfo(sessionID string) {
+	_, err := m.EnqueueTask(EnqueueTaskInput{
+		SessionID: sessionID,
+		TaskType:  TaskTypeExec,
+		Payload:   map[string]interface{}{"command": sysinfoCommand, "timeout_seconds": float64(30)},
+		Source:    sysinfoSource,
+	})
+	if err != nil {
+		m.logger.Warnf("queue sysinfo for %s failed: %v", sessionID, err)
+	}
+}
+
+// parseSysinfoOutput extracts username/hostname/os/arch from the collector's
+// marker-delimited output. Empty string = not found (kept as-is upstream).
+func parseSysinfoOutput(out string) (username, hostname, osName, arch string) {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	get := func(marker string) string {
+		for i, l := range lines {
+			if strings.TrimSpace(l) == marker {
+				for j := i + 1; j < len(lines); j++ {
+					if v := strings.TrimSpace(lines[j]); v != "" {
+						return v
+					}
+				}
+			}
+		}
+		return ""
+	}
+	if idLine := get("C2SYS_U"); idLine != "" {
+		if mm := sysinfoUserRe.FindStringSubmatch(idLine); mm != nil {
+			username = mm[1]
+		}
+	}
+	hostname = get("C2SYS_H")
+	osName = strings.ToLower(get("C2SYS_O"))
+	arch = strings.ToLower(get("C2SYS_A"))
+	return
+}
+
+var sysinfoUserRe = regexp.MustCompile(`uid=[0-9]+\(([^)]+)\)`)
+
+// SetSessionNote stores the operator note (main business / context).
+func (m *Manager) SetSessionNote(sessionID, note string) error {
+	return m.dbb.UpdateC2SessionNote(sessionID, note)
+}
+
+// SetSessionSleep stores the desired poll cadence; HTTP beacons pick it up as
+// next_sleep on the following check-in.
+func (m *Manager) SetSessionSleep(sessionID string, sleepSeconds, jitterPercent int) error {
+	if sleepSeconds < 1 {
+		sleepSeconds = 1
+	}
+	if jitterPercent < 0 {
+		jitterPercent = 0
+	}
+	if jitterPercent > 100 {
+		jitterPercent = 100
+	}
+	if err := m.dbb.SetC2SessionSleep(sessionID, sleepSeconds, jitterPercent); err != nil {
+		return err
+	}
+	m.publishEvent("info", "session", sessionID, "", fmt.Sprintf("sleep updated: %ds (jitter %d%%)", sleepSeconds, jitterPercent), nil)
+	return nil
+}
+
+// KillSession marks the session killed and tells the implant to exit. The
+// connection dropping afterwards cannot un-kill it (MarkSessionDead guards).
+func (m *Manager) KillSession(sessionID string) error {
+	if cur, err := m.dbb.GetC2Session(sessionID); err != nil || cur == nil {
+		return ErrSessionNotFound
+	}
+	if _, err := m.EnqueueTask(EnqueueTaskInput{
+		SessionID: sessionID,
+		TaskType:  TaskTypeExit,
+		Payload:   map[string]interface{}{},
+		Source:    "manual",
+	}); err != nil {
+		m.logger.Warnf("kill: exit task for %s failed: %v", sessionID, err)
+	}
+	if err := m.dbb.SetC2SessionStatus(sessionID, string(SessionKilled)); err != nil {
+		return err
+	}
+	m.publishEvent("warn", "session", sessionID, "", "session killed by operator", nil)
+	return nil
+}
+
+// DeleteSession removes a session and its tasks outright.
+func (m *Manager) DeleteSession(sessionID string) error {
+	return m.dbb.DeleteC2Session(sessionID)
+}
+
+// PruneDeadSessions removes every dead/killed session; returns the count.
+func (m *Manager) PruneDeadSessions() (int64, error) {
+	return m.dbb.PruneC2DeadSessions()
 }
 
 // ---------------------------------------------------------------------------
@@ -695,6 +811,20 @@ func (m *Manager) IngestTaskResult(report TaskResultReport) error {
 	t.ResultText = resultText
 	t.Error = errText
 
+	// auto-collected identity: parse + backfill the session row
+	if t.Source == sysinfoSource && report.Success {
+		if username, hostname, osName, arch := parseSysinfoResultText(resultText); username != "" || hostname != "" || osName != "" || arch != "" {
+			extIP := ""
+			if sess, serr := m.dbb.GetC2Session(t.SessionID); serr == nil && sess != nil {
+				extIP = sess.ExternalIP
+			}
+			if err := m.dbb.UpdateC2SessionInfo(t.SessionID, username, hostname, osName, arch, extIP); err == nil {
+				m.publishEvent("info", "session", t.SessionID, t.ID,
+					fmt.Sprintf("session info collected: %s@%s (%s/%s)", username, hostname, osName, arch), nil)
+			}
+		}
+	}
+
 	level, msg := "info", fmt.Sprintf("task done: %s", t.TaskType)
 	if !report.Success {
 		level = "warn"
@@ -818,6 +948,11 @@ func (m *Manager) publishEvent(level, category, sessionID, taskID, message strin
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
+
+// parseSysinfoResultText normalizes then parses collector output.
+func parseSysinfoResultText(s string) (string, string, string, string) {
+	return parseSysinfoOutput(s)
+}
 
 func strOr(s, def string) string {
 	if strings.TrimSpace(s) == "" {

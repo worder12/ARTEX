@@ -653,3 +653,81 @@ func (s *Server) c2SessionProcesses(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{"processes": rows, "raw": task.ResultText})
 }
+
+// --- session management (note / sleep / kill / delete / prune) ---
+
+func (s *Server) c2SessionNote(w http.ResponseWriter, r *http.Request) {
+	m := s.c2mgr(w)
+	if m == nil {
+		return
+	}
+	var req struct {
+		Note string `json:"note"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErr(w, 400, "invalid JSON body")
+		return
+	}
+	if err := m.SetSessionNote(r.PathValue("id"), strings.TrimSpace(req.Note)); err != nil {
+		c2Error(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) c2SessionSleep(w http.ResponseWriter, r *http.Request) {
+	m := s.c2mgr(w)
+	if m == nil {
+		return
+	}
+	var req struct {
+		SleepSeconds  int `json:"sleep_seconds"`
+		JitterPercent int `json:"jitter_percent"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErr(w, 400, "invalid JSON body")
+		return
+	}
+	if err := m.SetSessionSleep(r.PathValue("id"), req.SleepSeconds, req.JitterPercent); err != nil {
+		c2Error(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) c2SessionKill(w http.ResponseWriter, r *http.Request) {
+	m := s.c2mgr(w)
+	if m == nil {
+		return
+	}
+	if err := m.KillSession(r.PathValue("id")); err != nil {
+		c2Error(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) c2SessionDelete(w http.ResponseWriter, r *http.Request) {
+	m := s.c2mgr(w)
+	if m == nil {
+		return
+	}
+	if err := m.DeleteSession(r.PathValue("id")); err != nil {
+		c2Error(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) c2SessionsPrune(w http.ResponseWriter, r *http.Request) {
+	m := s.c2mgr(w)
+	if m == nil {
+		return
+	}
+	n, err := m.PruneDeadSessions()
+	if err != nil {
+		c2Error(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"removed": n})
+}

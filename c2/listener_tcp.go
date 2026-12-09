@@ -167,6 +167,7 @@ func (l *TCPReverseListener) handleShellConn(conn net.Conn, br *bufio.Reader, re
 		OS:          "unknown",
 		Arch:        "unknown",
 		InternalIP:  host,
+		ExternalIP:  host,
 		Metadata: map[string]interface{}{
 			"transport": "tcp_reverse",
 			"remote":    remote,

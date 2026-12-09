@@ -596,6 +596,16 @@ export const api = {
   },
   c2Events: (limit = 100) =>
     get<{ events: C2Event[] }>(`/c2/events?limit=${limit}`).then((r) => ({ events: arr(r.events) })),
+  c2SessionNote: (id: string, note: string) =>
+    patch<{ ok: boolean }>(`/c2/sessions/${encodeURIComponent(id)}/note`, { note }),
+  c2SessionSleep: (id: string, sleepSeconds: number, jitterPercent: number) =>
+    post<{ ok: boolean }>(`/c2/sessions/${encodeURIComponent(id)}/sleep`, {
+      sleep_seconds: sleepSeconds,
+      jitter_percent: jitterPercent,
+    }),
+  c2SessionKill: (id: string) => post<{ ok: boolean }>(`/c2/sessions/${encodeURIComponent(id)}/kill`),
+  c2SessionDelete: (id: string) => del<{ ok: boolean }>(`/c2/sessions/${encodeURIComponent(id)}`),
+  c2SessionsPrune: () => post<{ removed: number }>("/c2/sessions/prune"),
 
   // ---- assets ----
   // Server-side paginated: pass limit/offset, get back the page + full match total.

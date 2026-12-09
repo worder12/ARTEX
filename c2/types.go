@@ -181,6 +181,7 @@ type ImplantCheckInRequest struct {
 	ProcessName   string                 `json:"process_name"`
 	IsAdmin       bool                   `json:"is_admin"`
 	InternalIP    string                 `json:"internal_ip"`
+	ExternalIP    string                 `json:"external_ip,omitempty"`
 	UserAgent     string                 `json:"user_agent,omitempty"`
 	SleepSeconds  int                    `json:"sleep_seconds"`
 	JitterPercent int                    `json:"jitter_percent"`
