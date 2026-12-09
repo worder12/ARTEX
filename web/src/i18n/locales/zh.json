@@ -2732,5 +2732,7 @@
   "Kill process {pid} ({cmd})?": "结束进程 {pid}({cmd})?",
   "This is irreversible. Kill process {pid} anyway?": "不可逆操作。确定结束进程 {pid}?",
   "Kill task queued": "结束任务已下发",
-  "Kill failed: {error}": "结束失败:{error}"
+  "Kill failed: {error}": "结束失败:{error}",
+  "OS": "系统",
+  "Beacon interval": "心跳间隔"
 }

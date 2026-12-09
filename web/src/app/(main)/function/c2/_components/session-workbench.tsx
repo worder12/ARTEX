@@ -461,41 +461,11 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
         )}
         <span className="text-muted-foreground font-mono text-[11px]">PID {session.pid || "—"}</span>
         <span className="text-muted-foreground font-mono text-[11px]">{fmtTime(session.lastCheckIn)}</span>
-        <div className="ml-auto flex items-center gap-1.5">
-          <Input
-            value={noteDraft}
-            onChange={(e) => setNoteDraft(e.target.value)}
-            placeholder={t("Main business note")}
-            className="h-7 w-44 text-[11px]"
-            title={t("Main business note")}
-          />
-          <Button size="sm" variant="outline" className="h-7 px-2 text-[11px]" onClick={saveNote} disabled={noteSaving}>
-            {noteSaving ? t("Saving…") : t("Save")}
-          </Button>
-          <Input
-            value={sleepDraft}
-            onChange={(e) => setSleepDraft(e.target.value)}
-            className="h-7 w-14 font-mono text-[11px]"
-            title={t("Sleep (s)")}
-            placeholder={t("Sleep (s)")}
-          />
-          <span className="text-muted-foreground text-[11px]">s /</span>
-          <Input
-            value={jitterDraft}
-            onChange={(e) => setJitterDraft(e.target.value)}
-            className="h-7 w-11 font-mono text-[11px]"
-            title={t("Jitter (%)")}
-            placeholder="%"
-          />
-          <span className="text-muted-foreground text-[11px]">%</span>
-          <Button size="sm" variant="outline" className="h-7 px-2 text-[11px]" onClick={saveSleep}>
-            {t("Apply")}
-          </Button>
-        </div>
       </div>
 
       <Tabs defaultValue="terminal" className="flex h-full min-h-0 flex-1 flex-col gap-2 overflow-hidden px-3 pb-3">
         <TabsList className="w-fit">
+          <TabsTrigger value="detail">{t("Details")}</TabsTrigger>
           <TabsTrigger value="terminal">{t("Terminal")}</TabsTrigger>
           <TabsTrigger value="files" onClick={() => entries === null && !fBusy && loadDir(fpath, false)}>
             {t("Files")}
@@ -504,6 +474,75 @@ export function SessionWorkbench({ session }: { session: C2Session }) {
             {t("Processes")}
           </TabsTrigger>
         </TabsList>
+
+        {/* ---- detail: VShell-style field table ---- */}
+        <TabsContent value="detail" className="mt-0 min-h-0 flex-1 overflow-y-auto p-4">
+          <table className="w-full max-w-3xl text-xs">
+            <tbody>
+              {[
+                [t("Status"), null],
+                [t("Host"), session.hostname],
+                [t("User"), session.username + (session.isAdmin ? " (admin)" : "")],
+                [t("Address"), session.externalIp || "—"],
+                [t("Internal IP"), session.internalIp || "—"],
+                [t("OS"), `${session.os} / ${session.arch}`],
+                ["PID", String(session.pid || "—")],
+                [t("First Seen"), fmtTime(session.firstSeenAt)],
+                [t("Last activity"), fmtTime(session.lastCheckIn)],
+                [t("Beacon interval"), `${session.sleepSeconds || 5}s / ${session.jitterPercent || 0}%`],
+                [t("Implant UUID"), session.implantUuid],
+                [t("Listener"), session.listenerId],
+                [t("User Agent"), session.userAgent || "—"],
+              ].map(([label, value], i) => (
+                <tr key={i} className="border-b last:border-0">
+                  <td className="text-muted-foreground w-40 py-2 pr-4 align-top whitespace-nowrap">{label}</td>
+                  <td className="py-2 font-mono">
+                    {i === 0 ? (
+                      statusBadge(session.status)
+                    ) : i === 1 ? (
+                      <span className="font-medium text-sky-600 dark:text-sky-400">{value}</span>
+                    ) : (
+                      <span className="break-all">{value}</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+
+          <div className="mt-4 flex max-w-3xl flex-col gap-4">
+            <div className="space-y-1.5">
+              <Label className="text-xs">{t("Main business note")}</Label>
+              <Textarea
+                value={noteDraft}
+                onChange={(e) => setNoteDraft(e.target.value)}
+                placeholder={t("What this target mainly runs — e.g. order API, admin panel, CI runner")}
+                className="min-h-20 text-xs"
+              />
+              <div className="flex justify-end">
+                <Button size="sm" variant="outline" onClick={saveNote} disabled={noteSaving}>
+                  {noteSaving ? t("Saving…") : t("Save note")}
+                </Button>
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs">{t("Beacon interval (HTTP sessions)")}</Label>
+              <div className="flex items-end gap-2">
+                <div className="w-28">
+                  <Label className="text-muted-foreground text-[11px]">{t("Sleep (s)")}</Label>
+                  <Input type="text" inputMode="numeric" value={sleepDraft} onChange={(e) => setSleepDraft(e.target.value)} />
+                </div>
+                <div className="w-28">
+                  <Label className="text-muted-foreground text-[11px]">{t("Jitter (%)")}</Label>
+                  <Input type="text" inputMode="numeric" value={jitterDraft} onChange={(e) => setJitterDraft(e.target.value)} />
+                </div>
+                <Button size="sm" variant="outline" onClick={saveSleep}>
+                  {t("Apply")}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </TabsContent>
 
         {/* ---- terminal: continuous stream ---- */}
         <TabsContent value="terminal" className="mt-0 flex min-h-0 flex-1 flex-col">
