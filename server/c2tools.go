@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,13 +32,24 @@ import (
 var c2PortRange = [2]int{4441, 4450}
 
 // findPublicEntry returns the running beacon listener already bound to the
-// given public URL (config callback_host match), or nil.
+// given public URL, or nil. Callbacks are stored in two shapes — a full URL
+// (callback_host="https://c2.example.com") or split fields (host + scheme +
+// port) — so both sides are normalized before comparing. A raw string compare
+// missed the split shape, made c2_stage stack a second listener behind a
+// tunnel that only routes to the first, and that listener's beacons 404'd
+// forever (the tunnel forwards the hostname to one port; every other port is
+// unreachable through it). Among several normalized matches the routed port
+// 4443 wins, mirroring the creation heuristic below.
 func (s *Server) findPublicEntry(m *c2.Manager, publicURL string) *db.C2Listener {
-	want := strings.TrimRight(strings.TrimSpace(publicURL), "/")
+	want := normalizePublicCallback(publicURL)
+	if want == "" {
+		return nil
+	}
 	listeners, err := m.DB().ListC2Listeners()
 	if err != nil {
 		return nil
 	}
+	var match *db.C2Listener
 	for _, l := range listeners {
 		if l.Type != string(c2.ListenerTypeHTTPBeacon) && l.Type != string(c2.ListenerTypeHTTPSBeacon) {
 			continue
@@ -45,11 +57,65 @@ func (s *Server) findPublicEntry(m *c2.Manager, publicURL string) *db.C2Listener
 		if !m.IsListenerRunning(l.ID) {
 			continue
 		}
-		if cfg := parseListenerConfig(l); cfg != nil && strings.TrimRight(strings.TrimSpace(cfg.CallbackHost), "/") == want {
-			return l
+		cfg := parseListenerConfig(l)
+		if cfg == nil || normalizePublicCallback(listenerPublicCallback(cfg)) != want {
+			continue
+		}
+		if match == nil || l.BindPort == 4443 || (match.BindPort != 4443 && l.BindPort < match.BindPort) {
+			match = l
 		}
 	}
-	return nil
+	return match
+}
+
+// listenerPublicCallback renders a listener's effective public URL from
+// either storage shape.
+func listenerPublicCallback(cfg *c2.ListenerConfig) string {
+	if c2.IsCallbackURL(cfg.CallbackHost) {
+		return strings.TrimSpace(cfg.CallbackHost)
+	}
+	host := strings.TrimSpace(cfg.CallbackHost)
+	if host == "" {
+		return ""
+	}
+	scheme := strings.TrimSpace(cfg.CallbackScheme)
+	if scheme != "https" {
+		scheme = "http"
+	}
+	if cfg.CallbackPort > 0 && !((scheme == "https" && cfg.CallbackPort == 443) || (scheme == "http" && cfg.CallbackPort == 80)) {
+		return fmt.Sprintf("%s://%s:%d", scheme, host, cfg.CallbackPort)
+	}
+	return scheme + "://" + host
+}
+
+// normalizePublicCallback canonicalizes a callback URL for comparison:
+// scheme://lowercased-host with default ports (80/443) omitted.
+func normalizePublicCallback(s string) string {
+	s = strings.TrimRight(strings.TrimSpace(s), "/")
+	if s == "" {
+		return ""
+	}
+	if !strings.Contains(s, "://") {
+		s = "http://" + s
+	}
+	scheme, rest, ok := strings.Cut(s, "://")
+	if !ok {
+		return ""
+	}
+	scheme = strings.ToLower(scheme)
+	host, portS, hasPort := strings.Cut(rest, ":")
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		return ""
+	}
+	if !hasPort {
+		return scheme + "://" + host
+	}
+	if port, err := strconv.Atoi(portS); err == nil &&
+		((scheme == "https" && port == 443) || (scheme == "http" && port == 80)) {
+		return scheme + "://" + host
+	}
+	return scheme + "://" + host + ":" + portS
 }
 
 // portTaken reports whether any listener row already owns the port.
